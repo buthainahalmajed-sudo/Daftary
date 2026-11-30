@@ -96,8 +96,9 @@ let daftari = { tasks: [] };
 const df = gist.files && gist.files[DATA_FILE];
 if (df) {
   let body = df.content;
-  if (df.truncated && df.raw_url) { const raw = await fetch(df.raw_url); if (raw.ok) body = await raw.text(); }
-  try { daftari = JSON.parse(body || '{}'); } catch (e) { console.log('could not read daftari data:', e.message); }
+  if (df.truncated && df.raw_url) { const raw = await fetch(df.raw_url, { headers: { Authorization: `Bearer ${GIST_TOKEN}` } });
+    if (!raw.ok) throw new Error('could not read the full ' + DATA_FILE + ': ' + raw.status); body = await raw.text(); }
+  daftari = JSON.parse(body || '{}');
 }
 
 // ---- دفتري → Notion ----
@@ -176,6 +177,8 @@ const files = {
   [INBOX_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), items: inbox }, null, 1) },
   [SYNC_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), today, items: sync }) },
 };
+const open = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType).length;
+console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created}`);
 const w = await gh(`/gists/${GIST_ID}`, { method: 'PATCH', body: JSON.stringify({ files }) });
 if (!w.ok) throw new Error('gist write ' + w.status + ' ' + await w.text());
 console.log(`notion: ${notion.length} task(s) listed · ${inbox.length} in the inbox · ${wrote} written back from دفتري · ${created} copied from دفتري`);
