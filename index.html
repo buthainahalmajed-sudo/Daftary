@@ -2014,6 +2014,8 @@ async function cloudPull(opts){
            device ends up holding the union too */
         if(r.added || r.updated || r.removed) state._pendingSync = true;
       }
+      /* Notion's side of each task, folded in after the devices agree */
+      if(applyNotionSync(data)) state._pendingSync = true;
       try{ await persistState(); }catch(e){ noteStorageFailure(e); }
     }
     /* remember which revision this device is now based on */
@@ -2035,6 +2037,54 @@ async function cloudPull(opts){
    A task added carries the Notion page id in its own id; one she leaves out is
    remembered as a tombstone — so neither is offered again, on any device. */
 const NOTION_INBOX_FILE = 'notion-inbox.json';
+/* ---- Notion and دفتري kept in step ----
+   The same GitHub Action also writes notion-sync.json: every task in her Notion
+   list (open ones, and ones closed in the last 60 days) with its state, date and
+   last edit. Each task here that belongs to one — by the Notion id it arrived
+   with, or else by the same title — takes Notion's word:
+   · closed in Notion → closed here, whatever happened here (closing is final);
+   · otherwise, when Notion was edited after this task was: Notion's date
+     (none = no date) and its open state.
+   The other direction (closing or moving a task here) is carried to Notion by
+   the Action, which reads this copy from the gist. */
+const NOTION_SYNC_FILE = 'notion-sync.json';
+function notionKey(s){
+  return String(s||'').replace(/[\u064B-\u065F\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي')
+    .replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim().toLowerCase();
+}
+function applyNotionSync(data){
+  try{
+    const f = data && data.files && data.files[NOTION_SYNC_FILE];
+    if(!f || !f.content) return 0;
+    const items = ((JSON.parse(f.content)||{}).items)||[];
+    if(!items.length) return 0;
+    const byId = {}, byTitle = {};
+    items.forEach(n=>{
+      if(!n || !n.id) return;
+      byId[n.id] = n;
+      const k = notionKey(n.title);
+      byTitle[k] = (k in byTitle)? null : n;   /* two Notion tasks with one name: pair neither */
+    });
+    let changed = 0;
+    (state.tasks||[]).forEach(t=>{
+      if(!t || t.recurType) return;
+      const own = t.notionId || (String(t.id||'').startsWith('notion-')? t.id.slice(7) : '');
+      const n = (own && byId[own]) || (!own && byTitle[notionKey(t.title)]) || null;
+      if(!n) return;
+      const before = t.updatedAt || 0;
+      if(n.done){
+        if(!t.done){ t.done = true; t.doneAt = todayStr(); changed++; }
+      }else if((n.edited||0) > before){
+        if(t.done){ t.done = false; t.doneAt = null; changed++; }
+        const due = n.due || null;
+        if((t.due||null) !== due){ t.due = due; delete t.lapsedFrom; changed++; }
+        if(n.link && !t.link){ t.link = n.link; changed++; }
+      }
+      if(!own){ t.notionId = n.id; changed++; }
+    });
+    return changed;
+  }catch(e){ console.error('notion sync', e); return 0; }
+}
 function skipNotionItems(list){
   const now = Date.now();
   if(!state.tombstones) state.tombstones = {};
@@ -2049,7 +2099,10 @@ function offerNotionInbox(data){
     const tombs = state.tombstones || {};
     const have = new Set((state.tasks||[]).map(t=>t.id));
     const pending = new Set((aiPlan||[]).map(p=>p.notionId).filter(Boolean));
+    const linked = new Set((state.tasks||[]).map(t=>t.notionId).filter(Boolean));
+    const titles = new Set((state.tasks||[]).map(t=>notionKey(t.title)));
     const fresh = list.filter(it=> it && it.id && it.title && !have.has('notion-'+it.id)
+      && !linked.has(it.id) && !titles.has(notionKey(it.title))
       && !tombs['tasks|notion-'+it.id] && !pending.has(it.id));
     if(!fresh.length) return;
     const clean = v => String(v==null? '' : v).replace(/\|/g,'/').replace(/\r?\n/g,' ⏎ ').trim();

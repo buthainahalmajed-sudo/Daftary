@@ -1,16 +1,20 @@
-name: Notion → دفتري (مهام اليوم وبكرة)
+name: Notion ↔ دفتري (مزامنة المهام)
 on:
   schedule:
-    - cron: '30 3 * * *'   # 6:30 صباحًا بتوقيت الرياض
+    - cron: '17 * * * *'   # كل ساعة
   workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['.github/scripts/notion-sync.mjs', '.github/workflows/notion-inbox.yml']
+concurrency: { group: notion-sync, cancel-in-progress: false }
 jobs:
-  inbox:
+  sync:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
-      - run: node .github/scripts/notion-inbox.mjs
+      - run: node .github/scripts/notion-sync.mjs
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
