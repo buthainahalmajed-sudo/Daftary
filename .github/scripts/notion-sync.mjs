@@ -141,9 +141,9 @@ const known = new Set(notion.map(n => norm(n.title)));
 const unhtml = s => String(s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
   .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 const rt = s => [{ type: 'text', text: { content: String(s).slice(0, 1900) } }];
-let created = 0;
+let created = 0, createErr = '';
 for (const t of (daftari.tasks || [])) {
-  if (created >= 60) break;
+  if (created >= 200) break;
   if (!t || t.recurType || t.done || !t.title) continue;
   if (t.notionId || String(t.id || '').startsWith('notion-')) continue;
   const k = norm(t.title); if (!k || known.has(k)) continue;
@@ -152,6 +152,7 @@ for (const t of (daftari.tasks || [])) {
     'الحالة': { status: { name: OPEN } },
     'المشروع': { select: { name: t.category === 'personal' ? 'شخصي' : 'سما النخبة' } },
     'المفتاح': { rich_text: rt('من-دفتري') },
+    'القسم': { select: { name: '📥 من دفتري — للمراجعة' } },
   };
   const due = t.due || '';
   if (due) props['الموعد'] = { date: { start: due } };
@@ -160,7 +161,7 @@ for (const t of (daftari.tasks || [])) {
   if (t.link) props['الرابط'] = { url: t.link };
   const res = await nfetch('https://api.notion.com/v1/pages', { method: 'POST',
     body: JSON.stringify({ parent: { database_id: DB_ID }, properties: props }) });
-  if (!res.ok) { console.log('notion create failed', t.id, res.status, await res.text()); continue; }
+  if (!res.ok) { const why = await res.text(); if (!createErr) createErr = res.status + ' ' + why.slice(0, 400); continue; }
   const j = await res.json();
   known.add(k); created++;
   notion.push({ id: j.id.replace(/-/g, ''), title: t.title, done: false, status: OPEN, due,
@@ -178,6 +179,7 @@ const files = {
   [SYNC_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), today, items: sync }) },
 };
 const open = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType).length;
+if (createErr) console.log('::warning::Notion create: ' + createErr);
 console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created}`);
 const w = await gh(`/gists/${GIST_ID}`, { method: 'PATCH', body: JSON.stringify({ files }) });
 if (!w.ok) throw new Error('gist write ' + w.status + ' ' + await w.text());
