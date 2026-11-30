@@ -22,6 +22,9 @@ const SYNC_FILE = 'notion-sync.json';
 const NOT_HERS = ['🤖 على كلوديا', '👤 حمزة'];
 const DONE = 'خلصت', OPEN = 'لم تبدأ';
 if (!NOTION_TOKEN || !GIST_TOKEN) { console.error('NOTION_TOKEN and GIST_TOKEN secrets are required'); process.exit(1); }
+// any failure is printed as an Actions annotation, which shows on the run page
+process.on('uncaughtException', e => { console.log('::error::' + String(e && e.stack || e).replace(/\n/g, ' | ').slice(0, 900)); process.exit(1); });
+process.on('unhandledRejection', e => { console.log('::error::' + String(e && e.stack || e).replace(/\n/g, ' | ').slice(0, 900)); process.exit(1); });
 
 const riyadh = new Date(Date.now() + 3 * 3600e3);
 const today = riyadh.toISOString().slice(0, 10);
