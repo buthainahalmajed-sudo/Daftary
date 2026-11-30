@@ -1628,6 +1628,7 @@ let revPreview = null; /* {version, tasks, goals, pillars, journal, pillarLabels
 let storageReady = false;
 let storageError = null; /* {quota, msg} while the last write to this device failed */
 let importPasteText = '';
+let reschedPlan = null;       /* the proposed new dates for overdue tasks, awaiting her yes */
 let importLinkText = '';      /* the tasks that arrived through an import link, as the plain lines they were sent as */
 let importWrongPlace = false; /* the link opened in a copy of the app that holds none of her data */
 let importError = null;
@@ -2549,7 +2550,7 @@ const SYNCED_LISTS = ['tasks','goals','habits','journal','projectLedger','goalPi
                       'socialIdeas','socialTopics'];
 const SYNCED_SINGLES = ['financialGoal','safety','sharedIncome','expenseDiag','lifeVision',
                         'dayTemplates','homeCards','actionTypes','session','noteSize',
-                        'questionsTitle','moodTitle','name','projectLedgerClaimed'];
+                        'questionsTitle','moodTitle','name','projectLedgerClaimed','planBuckets'];
 let prevShape = null;   /* "list|id" -> the item as it was at the previous save */
 function itemSig(x){
   const c = {};
@@ -2934,6 +2935,8 @@ function periodRank(t){
   const i = state.timeBoxes.findIndex(b=>b.id===t.period);
   return i<0? 99 : i;
 }
+/* score high to low; equal scores keep the order they came in (sort is stable) */
+function byImportance(a,b){ return scoreTask(b)-scoreTask(a); }
 function byDayOrder(a,b){ return (periodRank(a)-periodRank(b)) || (scoreTask(b)-scoreTask(a)); }
 function topTasks(){
   const log = getLog(todayStr());
@@ -3394,7 +3397,7 @@ function safeToReload(){
   const a = document.activeElement;
   if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA' || a.isContentEditable)) return false;
   if(taskDraft || goalWizard || visionWizard || unknownMap || financeSetupDraft ||
-     pathQualifyDraft || aiPlan || socialDraft || weekPlanDraft || recoverScan ||
+     pathQualifyDraft || aiPlan || reschedPlan || socialDraft || weekPlanDraft || recoverScan ||
      journalEditingId || plEditingId || top3Picker) return false;
   return true;
 }
@@ -4863,7 +4866,14 @@ function renderScheduleCard(){
      so the same task appeared twice on one screen and could be ticked in either. */
   const focus = isToday? topTasks() : [];
   const focusIds = new Set(focus.map(t=>t.id));
-  const rest = pool.filter(t=> !focusIds.has(t.id));
+  /* A one-off task with neither a date nor a time box was never placed in any
+     day — it is backlog, and the "planned" counter already left it out. Listing
+     it under today anyway is what made the day swell with everything she ever
+     captured (an imported batch, a voice note) and never scheduled. It waits in
+     its own folded list instead, ready to be picked from. */
+  const isUndated = t=> isToday && !t.recurType && !t.due && !t.period;
+  const undated = pool.filter(t=> !focusIds.has(t.id) && isUndated(t)).sort(byImportance);
+  const rest = pool.filter(t=> !focusIds.has(t.id) && !isUndated(t));
   /* A task with no time box, or one pointing at a box she has since deleted, used
      to be left off this map entirely — while the counter above still counted it.
      So the day said "5 tasks" and only four could be found anywhere, which reads
@@ -4901,7 +4911,9 @@ function renderScheduleCard(){
     : state.timeBoxes.map(b=>({id:b.id, label:b.label, color:b.color}));
   if(!buckets.some(b=>b.id===period) && period!==ANYTIME) period = buckets.length? buckets[0].id : ANYTIME;
   const countIn = id => rest.filter(t=> boxOfTask(t)===id).length;
-  const items = rest.filter(t=> boxOfTask(t)===period);
+  /* most important first; the list used to come out in the order tasks were
+     added (and re-merged by sync), so a low one could sit above a high one */
+  const items = rest.filter(t=> boxOfTask(t)===period).sort(byImportance);
   const collapsed = state.collapsed.schedule;
   const activeBox = timeBoxOf(period);
   const pinned = isToday && getLog(todayStr()).pinnedTop3;
@@ -4926,6 +4938,9 @@ function renderScheduleCard(){
         ${pinned? `<button class="btn ghost sm" id="resetTop3">↻ رجّعيها تلقائية</button>`:''}
       </div>
     </div>`:''}
+    ${/* a day holding far more than fits gets one tap to spread it out */''}
+    ${isToday && todayOverload() > PLAN_PER_DAY? `
+    <button type="button" class="btn btn-block" id="spreadDay" style="margin:10px 0;">🗓️ يومك فيه ${todayOverload()} مهمة — وزّعيها على الأيام (${PLAN_PER_DAY} باليوم)</button>`:''}
     <details class="day-rest" data-sec="dayPeriods" ${collapsed?'':'open'}>
       <summary><span class="grow">بقية مهام اليوم${restCount? ` <span class="ptab-count">${restCount}</span>`:''}</span><span class="chev">▾</span></summary>
       <div class="details-body">
@@ -4962,6 +4977,14 @@ function renderScheduleCard(){
     <button class="btn ghost btn-block" style="margin-top:8px;" id="goAddTaskPeriod" data-add-period="${(!byDevice && !byAction && period!==ANYTIME)? period : ''}" data-add-device="${(byDevice && period!==ANYTIME)? period : ''}" data-add-action="${(byAction && period!==ANYTIME)? period.slice(4) : ''}">+ إضافة مهمة ${(!byDevice && !byAction && activeBox)? 'لـ'+escapeHtml(activeBox.label) : (byDevice && period!==ANYTIME? 'لـ'+escapeHtml(DEVICE_LABELS[period]||'') : (byAction && period!==ANYTIME? 'لـ'+escapeHtml(period.slice(4)) : ''))}</button>
       </div>
     </details>
+    ${undated.length? `
+    <details class="day-rest" data-sec="dayUndated" ${openSections.dayUndated?'open':''}>
+      <summary><span class="grow">بدون موعد <span class="ptab-count">${undated.length}</span></span><span class="chev">▾</span></summary>
+      <div class="details-body">
+        <p class="muted" style="margin:0 0 8px;font-size:var(--t1);">مهام ما لها تاريخ ولا وقت. افتحي المهمة وحطي لها يوم أو وقت عشان تنزل في يومك.</p>
+        ${undated.map(t=>taskRowHtml(t, {date:dateStr, assign:true})).join('')}
+      </div>
+    </details>`:''}
     `}
   </div>`;
 }
@@ -5575,6 +5598,131 @@ function findDuplicateTasks(){
   });
   return drop;
 }
+/* ---- إعادة جدولة المتأخر حسب الأهداف ----
+   She ranks the goals that matter, each with a deadline and a few words that mark
+   its tasks. An overdue task is matched to the first goal (in her order) whose
+   words appear in its title or in its goal's title, then laid onto the earliest
+   day that still has room — at most PLAN_PER_DAY tasks a day, the days already
+   holding other tasks counted. The most important goal fills the earliest days;
+   a task matching none waits until the day after the first two goals' deadlines.
+   Nothing changes until she approves the list, and every date can be edited. */
+const PLAN_PER_DAY = 6;
+function defaultPlanBuckets(){
+  return [
+    {id:'pb1', name:'الإطلاق في الجمعة البيضاء', deadline:'2026-11-27', words:'الجمعة البيضاء، الحملة، عرض الماراثون، الإغلاق، صفحة البيع، GHL، بريف'},
+    {id:'pb2', name:'زيادة مبيعات الماراثون', deadline:'2026-12-03', words:'الماراثون، مشتركات، فويس تيليجرام، استفتاء، الاستحقاق، نهاية الفوضى'},
+    {id:'pb3', name:'زيادة المتابعين على السوشال ميديا', deadline:'2026-12-31', words:'ريل، ستوري، إنستقرام، سوشال، متابعيني، نشر'},
+    {id:'pb4', name:'تطوير الماراثون', deadline:'', words:'بنك صوتك، تطوير سما النخبة، محتوى'},
+  ];
+}
+function planNorm(s){
+  return (s||'').replace(/[ً-ٟـ]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ').trim().toLowerCase();
+}
+/* what gets a (new) date: every overdue task, every one-off with no date at all,
+   and everything sitting on today — tasks pulled in from chats arrive by the
+   dozen, all dated today, and a day of 40 is not a plan. Today's tasks go through
+   the same placement, so the most important keep today and the rest move to the
+   next day with room. The day's top three (picked by her or by the app) stay put. */
+function planCandidates(){
+  const today = todayStr();
+  const words = (state.planBuckets||[]).map(b=> (b.words||'').split(/[،,؛;\n]+/).map(planNorm).filter(Boolean));
+  const goalTitle = id=>{ const g=(state.goals||[]).find(x=>x.id===id); return g? g.title : ''; };
+  const keep = new Set(topTasks().map(t=>t.id));
+  return (state.tasks||[])
+    .filter(t=> !(t.done||t.doneAt) && !t.recurType && !keep.has(t.id))
+    .map(t=>{
+      const hay = planNorm(t.title+' '+goalTitle(t.goalId));
+      return {t, bi: words.findIndex(ws=> ws.some(w=> hay.includes(w)))};
+    })
+    .filter(r=> !r.t.due || r.t.due<=today);
+}
+function planReschedule(){
+  const today = todayStr();
+  const buckets = state.planBuckets || [];
+  const rows = planCandidates();
+  const moving = new Set(rows.map(r=>r.t.id));
+  const load = {};
+  (state.tasks||[]).forEach(t=>{
+    /* a task left in place from an earlier day (the kept top three) still sits on today */
+    if(!(t.done||t.doneAt) && !t.recurType && t.due && !moving.has(t.id)){
+      const d = t.due<today? today : t.due;
+      load[d] = (load[d]||0)+1;
+    }
+  });
+  const pr = {'عالية':0,'متوسطة':1,'منخفضة':2};
+  /* importance first, then her goal order, then the older date */
+  rows.sort((a,b)=>
+    (pr[a.t.priority]??1)-(pr[b.t.priority]??1) ||
+    (a.bi<0?99:a.bi)-(b.bi<0?99:b.bi) ||
+    ((a.t.due||'9')>(b.t.due||'9')?1:(a.t.due||'9')<(b.t.due||'9')?-1:0));
+  const topEnds = buckets.slice(0,2).map(b=>b.deadline).filter(Boolean).sort();
+  const afterTop = topEnds.length? addDays(topEnds[topEnds.length-1],1) : today;
+  const place = from=>{
+    let d = from;
+    for(let i=0;i<180;i++){ if((load[d]||0) < PLAN_PER_DAY){ load[d]=(load[d]||0)+1; return d; } d = addDays(d,1); }
+    return d;
+  };
+  return rows.map(r=>{
+    const b = r.bi>=0? buckets[r.bi] : null;
+    /* a task matching no goal waits until after the top goals' deadlines —
+       unless she marked it عالية, which never gets pushed that far */
+    const newDue = place(r.bi<0 && r.t.priority!=='عالية'? (afterTop>today? afterTop : today) : today);
+    return {id:r.t.id, title:r.t.title, bucket:b? b.name : '', old:r.t.due, newDue, late:!!(b && b.deadline && newDue>b.deadline), include:true};
+  }).filter(r=> r.newDue!==r.old);   /* a task that keeps its day is not a change */
+}
+/* how many open one-off tasks sit on today right now (dated today or overdue) —
+   the number behind the "spread my day" nudge */
+function todayOverload(){
+  const today = todayStr();
+  return (state.tasks||[]).filter(t=> !(t.done||t.doneAt) && !t.recurType && t.due && t.due<=today && !taskAwaitingDate(t)).length;
+}
+function renderReschedulePanel(){
+  if(!Array.isArray(state.planBuckets)) state.planBuckets = defaultPlanBuckets();
+  const bs = state.planBuckets;
+  const n = planReschedule().length;
+  return `
+  <details class="card" data-sec="resched" ${openSections.resched?'open':''} style="margin-bottom:14px;">
+    <summary><h3>🗓️ إعادة جدولة المتأخر حسب أهدافي ${n? `<span class="muted" style="font-size:var(--t2);font-weight:400;">(${n} مهمة)</span>`:''} <span class="chev">▾</span></h3></summary>
+    <div class="details-body">
+      ${helpNote('resched','رتّبي أهدافك من الأهم لفوق، وحطي لكل هدف موعده النهائي وكلمات تدل على مهامه (تفصلين بينها بفاصلة). المهمة المتأخرة تروح لأول هدف تطابق كلماته، وتتوزع على الأيام بحد أقصى '+PLAN_PER_DAY+' مهام باليوم. اللي ما تطابق أي هدف تتأجل لما بعد موعد أول هدفين. والمهمة اللي بدون موعد وتخص الهدف الأول (الإطلاق) تاخذ موعدًا هي كمان. ما يتغير شي قبل ما تعتمدين.')}
+      ${bs.map((b,i)=>`
+      <div class="inbox-row" style="align-items:flex-start;">
+        <div style="display:flex;flex-direction:column;gap:1px;">
+          <button type="button" class="icon-btn" style="padding:1px 6px;font-size:12px;" data-pb-up="${i}" ${i===0?'disabled':''}>▲</button>
+          <button type="button" class="icon-btn" style="padding:1px 6px;font-size:12px;" data-pb-down="${i}" ${i===bs.length-1?'disabled':''}>▼</button>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <input type="text" data-pb-name="${b.id}" value="${escapeHtml(b.name)}" placeholder="اسم الهدف" style="margin-bottom:6px;"/>
+          <input type="date" data-pb-deadline="${b.id}" value="${b.deadline||''}" style="margin-bottom:6px;"/>
+          <textarea data-pb-words="${b.id}" placeholder="كلمات تدل على مهامه، بينها فاصلة" style="min-height:52px;">${escapeHtml(b.words||'')}</textarea>
+        </div>
+        <button type="button" class="icon-btn" data-pb-del="${b.id}">✕</button>
+      </div>`).join('')}
+      <button type="button" class="btn ghost sm" id="pbAdd" style="margin:6px 0 10px;">+ هدف</button>
+      <button type="button" class="btn btn-block" id="pbPlan" ${n? '':'disabled'}>${n? 'اقترحي مواعيد جديدة لـ '+n+' مهمة' : 'ما فيه مهام متأخرة 🎉'}</button>
+      ${reschedPlan? `
+      <div id="reschedList" style="margin-top:12px;">
+        ${reschedPlan.map((r,i)=>`
+        <div class="plan-item ${r.include?'':'excluded'}">
+          <div class="plan-head">
+            <span class="ptxt">${escapeHtml(r.title)}</span>
+            <button type="button" class="plan-check ${r.include?'on':''}" data-rs-toggle="${i}">${r.include?'<svg viewBox="0 0 24 24"><polyline points="5 13 10 18 19 7"/></svg>':''}</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="tag">${r.bucket? escapeHtml(r.bucket) : 'ما لها علاقة بأهدافك'}</span>
+            ${r.old? `<span class="tag" style="text-decoration:line-through;">${r.old}</span>` : `<span class="tag">بدون موعد</span>`}
+            <input type="date" data-rs-due="${i}" value="${r.newDue}" style="font-size:var(--t2);padding:4px 6px;border-radius:8px;border:1.5px solid var(--line);background:var(--parchment);color:var(--ink);"/>
+            ${r.late? `<span class="tag" style="background:#fbe3e3;color:var(--rose-dark);">⚠️ بعد موعد الهدف</span>`:''}
+          </div>
+        </div>`).join('')}
+        <div style="display:flex;gap:10px;margin-top:6px;">
+          <button type="button" class="btn btn-block" id="rsApply">اعتمدي المحدد</button>
+          <button type="button" class="btn ghost" id="rsCancel">إلغاء</button>
+        </div>
+      </div>`:''}
+    </div>
+  </details>`;
+}
 function renderDuplicateTasksBar(){
   const n = findDuplicateTasks().length;
   if(!n) return '';
@@ -5584,6 +5732,7 @@ function renderTasks(){
   return `
   <h2 style="font-size:var(--t6);color:var(--petrol-dark);margin-bottom:14px;">مهامي</h2>
   ${renderDuplicateTasksBar()}
+  ${renderReschedulePanel()}
   ${renderInboxBox()}
   <div class="field" style="margin-bottom:12px;">
     <input type="text" id="taskSearchInput" placeholder="🔍 ابحثي عن مهمة…" value="${escapeHtml(taskSearchQuery)}"/>
@@ -9055,6 +9204,7 @@ function renderInboxBox(){
   `;
 }
 
+const IMPORT_MAX_HIGH = 2;   /* more عالية than this in one import gets a warning */
 function renderAiPlanReview(){
   return `
   <div class="card">
@@ -9066,6 +9216,16 @@ function renderAiPlanReview(){
       <textarea readonly id="importLinkBox" style="margin-top:8px;min-height:70px;direction:rtl;">${escapeHtml(importLinkText)}</textarea>
     </div>`:''}
     ${helpNote('auto38','راجعي المقترحات، ألغي أي وحدة ما تبينها الحين، وبعدين اعتمدي القائمة عشان تنضاف لمهامك.')}
+    ${/* a chat tends to mark nearly everything عالية, and in the app عالية means
+          "never let it slip, nag every day, schedule first" — so a batch with more
+          than a couple says so before it lands */''}
+    ${(()=>{ const hi = aiPlan.filter(p=>p.include && p.priority==='عالية').length;
+      return hi > IMPORT_MAX_HIGH? `
+    <div class="quote-box" style="margin-bottom:12px;border-color:var(--rose);">
+      <p style="margin-bottom:8px;">⚠️ فيه ${hi} مهام «عالية» بهالقائمة. العالية تبقى بيومك وتلحّ عليك كل يوم لين تخلصينها، فالأفضل ما تزيد عن ${IMPORT_MAX_HIGH}.</p>
+      <button type="button" class="btn sm" id="planCapHigh">خلّي أقرب ${IMPORT_MAX_HIGH} عالية، والباقي متوسطة</button>
+      <p class="muted" style="margin-top:6px;font-size:var(--t1);">أو اضغطي على أولوية أي مهمة تحت عشان تغيّرينها.</p>
+    </div>`:''; })()}
     ${aiPlan.map((p,i)=>`
       <div class="plan-item ${p.include?'':'excluded'}">
         <div class="plan-head">
@@ -9080,7 +9240,7 @@ function renderAiPlanReview(){
               return `<option value="${g.id}" ${p.goalId===g.id?'selected':''}>${pl? pl.icon+' ' : ''}${escapeHtml(g.title)}</option>`;}).join('')}
           </select>`:''}
           <input type="date" data-plan-due="${i}" value="${p.due||''}" style="font-size:var(--t2);padding:4px 6px;border-radius:8px;border:1.5px solid var(--line);background:var(--parchment);color:var(--ink);"/>
-          <span class="tag p-${p.priority}">${p.priority}</span>
+          <button type="button" class="tag p-${p.priority}" data-plan-pri="${i}" title="اضغطي لتغيير الأولوية" style="border:none;cursor:pointer;font:inherit;">${p.priority} ⇅</button>
           ${p.period? `<span class="tag">${p.period}</span>`:''}
           ${p.link? `<a href="${escapeHtml(p.link)}" target="_blank" rel="noopener" class="tag" style="text-decoration:none;">🔗 رابط</a>`:''}
           ${p.notionId? `<span class="tag">📥 من Notion</span>`:''}
@@ -9874,6 +10034,49 @@ function attachGlobalEvents(){
     saveState(); render();
   });
 
+  /* إعادة الجدولة — the goal fields save on change and never redraw, so typing in
+     them is not interrupted; only the buttons redraw */
+  const pbById = id => (state.planBuckets||[]).find(b=>b.id===id);
+  document.querySelectorAll('[data-pb-name]').forEach(el=> el.onchange = ()=>{ const b=pbById(el.dataset.pbName); if(b){ b.name = el.value.trim(); saveState(); } });
+  document.querySelectorAll('[data-pb-deadline]').forEach(el=> el.onchange = ()=>{ const b=pbById(el.dataset.pbDeadline); if(b){ b.deadline = el.value || ''; saveState(); } });
+  document.querySelectorAll('[data-pb-words]').forEach(el=> el.onchange = ()=>{ const b=pbById(el.dataset.pbWords); if(b){ b.words = el.value.trim(); saveState(); } });
+  const pbMove = (i, dir)=>{
+    const a = state.planBuckets, j = i+dir;
+    if(j<0 || j>=a.length) return;
+    const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    reschedPlan = null; saveState(); render();
+  };
+  document.querySelectorAll('[data-pb-up]').forEach(b=> b.onclick = ()=> pbMove(parseInt(b.dataset.pbUp,10), -1));
+  document.querySelectorAll('[data-pb-down]').forEach(b=> b.onclick = ()=> pbMove(parseInt(b.dataset.pbDown,10), 1));
+  document.querySelectorAll('[data-pb-del]').forEach(b=> b.onclick = ()=>{
+    state.planBuckets = state.planBuckets.filter(x=>x.id!==b.dataset.pbDel);
+    reschedPlan = null; saveState(); render();
+  });
+  const pbAdd = document.getElementById('pbAdd');
+  if(pbAdd) pbAdd.onclick = ()=>{ state.planBuckets.push({id:uid(), name:'', deadline:'', words:''}); reschedPlan = null; saveState(); render(); };
+  const pbPlan = document.getElementById('pbPlan');
+  if(pbPlan) pbPlan.onclick = ()=>{ reschedPlan = planReschedule(); render(); };
+  const spreadDay = document.getElementById('spreadDay');
+  if(spreadDay) spreadDay.onclick = ()=>{
+    if(!Array.isArray(state.planBuckets)) state.planBuckets = defaultPlanBuckets();
+    reschedPlan = planReschedule();
+    openSections.resched = true; view = 'tasks'; render();
+    const p = document.getElementById('reschedList') || document.querySelector('[data-sec=resched]');
+    if(p) p.scrollIntoView({block:'start'});
+  };
+  document.querySelectorAll('[data-rs-toggle]').forEach(b=> b.onclick = ()=>{ const r=reschedPlan[parseInt(b.dataset.rsToggle,10)]; if(r){ r.include = !r.include; render(); } });
+  document.querySelectorAll('[data-rs-due]').forEach(el=> el.onchange = ()=>{ const r=reschedPlan[parseInt(el.dataset.rsDue,10)]; if(r && el.value) r.newDue = el.value; });
+  const rsCancel = document.getElementById('rsCancel');
+  if(rsCancel) rsCancel.onclick = ()=>{ reschedPlan = null; render(); };
+  const rsApply = document.getElementById('rsApply');
+  if(rsApply) rsApply.onclick = async ()=>{
+    const picked = (reschedPlan||[]).filter(r=>r.include);
+    if(!picked.length){ reschedPlan = null; render(); return; }
+    await stashRescue('قبل إعادة جدولة المهام المتأخرة');
+    picked.forEach(r=>{ const t = state.tasks.find(x=>x.id===r.id); if(t) t.due = r.newDue; });
+    reschedPlan = null; saveState(); render();
+  };
+
   const dedupeTasks = document.getElementById('dedupeTasks');
   if(dedupeTasks) dedupeTasks.onclick = async ()=>{
     const drop = findDuplicateTasks();
@@ -10251,6 +10454,22 @@ function attachGlobalEvents(){
     const i = parseInt(inp.dataset.planDue,10);
     aiPlan[i].due = inp.value || null;
   });
+  /* tap the priority to cycle it: عالية → متوسطة → منخفضة → عالية */
+  document.querySelectorAll('[data-plan-pri]').forEach(b=> b.onclick=()=>{
+    const p = aiPlan[parseInt(b.dataset.planPri,10)];
+    if(!p) return;
+    p.priority = p.priority==='عالية'? 'متوسطة' : p.priority==='متوسطة'? 'منخفضة' : 'عالية';
+    render();
+  });
+  /* keep the nearest-due عالية ones (dated before undated, list order breaking
+     ties) and bring the rest down to متوسطة */
+  const planCapHigh = document.getElementById('planCapHigh');
+  if(planCapHigh) planCapHigh.onclick = ()=>{
+    const hi = aiPlan.map((p,i)=>({p,i})).filter(x=> x.p.include && x.p.priority==='عالية');
+    hi.sort((a,b)=> (a.p.due||'9999').localeCompare(b.p.due||'9999') || a.i-b.i);
+    hi.slice(IMPORT_MAX_HIGH).forEach(x=> x.p.priority = 'متوسطة');
+    render();
+  };
   const acceptPlan = document.getElementById('acceptPlan');
   if(acceptPlan) acceptPlan.onclick = ()=>{
     const accepted = aiPlan.filter(p=>p.include);
