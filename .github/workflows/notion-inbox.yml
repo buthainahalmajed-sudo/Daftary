@@ -1,7 +1,7 @@
 name: Notion ↔ دفتري (مزامنة المهام)
 on:
   schedule:
-    - cron: '17 * * * *'   # كل ساعة
+    - cron: '7 * * * *'   # كل ساعة
   workflow_dispatch: {}
   push:
     branches: [main]
