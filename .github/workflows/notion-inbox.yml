@@ -1,7 +1,8 @@
 name: Notion ↔ دفتري (مزامنة المهام)
 on:
   schedule:
-    - cron: '7 * * * *'   # كل ساعة (Notion: قراءة + تحديث + إدراج)
+    # GitHub may run a scheduled job late or skip one, so it is asked twice an hour
+    - cron: '7,37 * * * *'
   workflow_dispatch: {}
   push:
     branches: [main]
