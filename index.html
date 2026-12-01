@@ -1833,6 +1833,11 @@ function hydrateState(parsed){
        week views until she wakes them again — everything existing stays active */
     if(h.active===undefined) h.active = true;
   });
+  /* the marathon closes on 7 December, not the 3rd the list started with — moved
+     only while it still holds that first date, so a date she set herself stands */
+  (Array.isArray(state.planBuckets)? state.planBuckets : []).forEach(b=>{
+    if(b && b.id==='pb2' && b.deadline==='2026-12-03') b.deadline = '2026-12-07';
+  });
   /* the same task held twice under one id (a sync that doubled it) is one task:
      fold the copies into the one carrying the most — finished, then the latest
      edit — so nothing that acts by id (delete, tick, merge) can catch both */
@@ -5760,7 +5765,7 @@ const PLAN_PER_DAY = 6;
 function defaultPlanBuckets(){
   return [
     {id:'pb1', name:'الإطلاق في الجمعة البيضاء', deadline:'2026-11-27', words:'الجمعة البيضاء، الحملة، عرض الماراثون، الإغلاق، صفحة البيع، GHL، بريف'},
-    {id:'pb2', name:'زيادة مبيعات الماراثون', deadline:'2026-12-03', words:'الماراثون، مشتركات، فويس تيليجرام، استفتاء، الاستحقاق، نهاية الفوضى'},
+    {id:'pb2', name:'زيادة مبيعات الماراثون', deadline:'2026-12-07', words:'الماراثون، مشتركات، فويس تيليجرام، استفتاء، الاستحقاق، نهاية الفوضى'},
     {id:'pb3', name:'زيادة المتابعين على السوشال ميديا', deadline:'2026-12-31', words:'ريل، ستوري، إنستقرام، سوشال، متابعيني، نشر'},
     {id:'pb4', name:'تطوير الماراثون', deadline:'', words:'بنك صوتك، تطوير سما النخبة، محتوى'},
   ];
