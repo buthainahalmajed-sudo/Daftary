@@ -5692,7 +5692,20 @@ function findDuplicateTasks(){
    removed by it: she sees each group and picks what goes. A group she marks
    "مو مكررة" is remembered and not offered again. */
 const SIM_STOP = new Set(['من','في','على','مع','عن','الى','الي','او','ثم','بعد','قبل','كل','عشان','لين','حق','مال','اللي','هذا','هذه','هذي','ذلك','مثل','عند','بين','حول','يوم','اليوم','بكره','كلود','claude']);
+/* "(٢/٥)" marks a step in a series: steps of one series often share every other
+   word, so the step itself is kept as a token (in western digits) and two
+   different steps are never taken for one task */
+function simStep(title){
+  const m = /(\p{N}+)\s*\/\s*(\p{N}+)/u.exec(String(title||''));
+  if(!m) return '';
+  const w = s=> s.replace(/[٠-٩]/g, d=> '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d=> '۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
+  return '#'+w(m[1])+'/'+w(m[2]);
+}
 function simWords(title){
+  const step = simStep(title);
+  return (step? [step] : []).concat(simWordsPlain(title));
+}
+function simWordsPlain(title){
   return Array.from(new Set(planNorm(title)
     .replace(/[^\p{L}\p{N} ]/gu,' ')
     .split(' ')
@@ -5709,6 +5722,8 @@ function simWords(title){
    shorter title must be inside the longer, or half of all words shared */
 function wordsSimilar(a, b){
   if(!a.length || !b.length) return false;
+  const sa = a.find(w=> w[0]==='#'), sb = b.find(w=> w[0]==='#');
+  if(sa && sb && sa!==sb) return false;   /* different steps of a series */
   const small = a.length<=b.length? a : b, big = new Set(a.length<=b.length? b : a);
   const common = small.filter(w=> big.has(w)).length;
   const union = a.length + b.length - common;
@@ -5803,7 +5818,16 @@ function planReschedule(){
        unless she marked it عالية, which never gets pushed that far */
     const newDue = place(r.bi<0 && r.t.priority!=='عالية'? (afterTop>today? afterTop : today) : today);
     return {id:r.t.id, title:r.t.title, bucket:b? b.name : '', old:r.t.due, newDue, late:!!(b && b.deadline && newDue>b.deadline), include:true};
-  }).filter(r=> r.newDue!==r.old);   /* a task that keeps its day is not a change */
+  }).filter(r=> r.newDue!==r.old)   /* a task that keeps its day is not a change */
+    .map((r, i, all)=>{
+      /* spreading a pile is exactly when its repeats show — the same task in two
+         wordings would otherwise be handed two separate days. A row like one
+         placed before it is pointed at that one, to be removed in one tap. */
+      const w = simWords(r.title);
+      const twin = all.slice(0, i).find(x=> !x.twinOf && wordsSimilar(simWords(x.title), w));
+      if(twin){ r.twinOf = twin.id; r.twinTitle = twin.title; }
+      return r;
+    });
 }
 /* how many open one-off tasks sit on today right now (dated today or overdue) —
    the number behind the "spread my day" nudge */
@@ -5849,6 +5873,11 @@ function renderReschedulePanel(){
             <input type="date" data-rs-due="${i}" value="${r.newDue}" style="font-size:var(--t2);padding:4px 6px;border-radius:8px;border:1.5px solid var(--line);background:var(--parchment);color:var(--ink);"/>
             ${r.late? `<span class="tag" style="background:#fbe3e3;color:var(--rose-dark);">⚠️ بعد موعد الهدف</span>`:''}
           </div>
+          ${r.twinOf? `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+            <span class="tag" style="background:#fbe3e3;color:var(--rose-dark);">🔁 مكررة من «${escapeHtml(r.twinTitle)}»</span>
+            <button type="button" class="btn sm" data-rs-twin="${i}">احذفي هالنسخة</button>
+          </div>`:''}
         </div>`).join('')}
         <div style="display:flex;gap:10px;margin-top:6px;">
           <button type="button" class="btn btn-block" id="rsApply">اعتمدي المحدد</button>
@@ -10226,6 +10255,22 @@ function attachGlobalEvents(){
   };
   document.querySelectorAll('[data-rs-toggle]').forEach(b=> b.onclick = ()=>{ const r=reschedPlan[parseInt(b.dataset.rsToggle,10)]; if(r){ r.include = !r.include; render(); } });
   document.querySelectorAll('[data-rs-due]').forEach(el=> el.onchange = ()=>{ const r=reschedPlan[parseInt(el.dataset.rsDue,10)]; if(r && el.value) r.newDue = el.value; });
+  /* drop a repeat from the spread: the task goes, its twin stays scheduled and
+     keeps whichever priority was higher */
+  document.querySelectorAll('[data-rs-twin]').forEach(b=> b.onclick = async ()=>{
+    const r = reschedPlan[parseInt(b.dataset.rsTwin,10)];
+    if(!r) return;
+    const dup = state.tasks.find(t=> t.id===r.id), twin = state.tasks.find(t=> t.id===r.twinOf);
+    if(!dup || !twin || dup===twin) return;
+    await stashRescue('قبل حذف مهمة مكررة من التوزيع');
+    const pr = {'عالية':3,'متوسطة':2,'منخفضة':1};
+    if((pr[dup.priority]||0) > (pr[twin.priority]||0)) twin.priority = dup.priority;
+    if(!twin.link && dup.link) twin.link = dup.link;
+    if(!twin.goalId && dup.goalId) twin.goalId = dup.goalId;
+    state.tasks = state.tasks.filter(t=> t!==dup);
+    reschedPlan = reschedPlan.filter(x=> x!==r);
+    saveState(); render();
+  });
   const rsCancel = document.getElementById('rsCancel');
   if(rsCancel) rsCancel.onclick = ()=>{ reschedPlan = null; render(); };
   const rsApply = document.getElementById('rsApply');
