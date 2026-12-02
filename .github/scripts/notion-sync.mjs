@@ -1,4 +1,3 @@
-// last forced run: 2026-12-02T05:00:41Z
 // Keeps دفتري and Notion «مهام بثينة — القائمة الرئيسية» in step, in both directions.
 //
 // Notion → دفتري: writes notion-sync.json into the gist دفتري syncs with. It lists
@@ -30,6 +29,7 @@ process.on('unhandledRejection', e => { console.log('::error::' + String(e && e.
 const riyadh = new Date(Date.now() + 3 * 3600e3);
 const today = riyadh.toISOString().slice(0, 10);
 const tomorrow = new Date(riyadh.getTime() + 24 * 3600e3).toISOString().slice(0, 10);
+const week = new Date(riyadh.getTime() + 7 * 24 * 3600e3).toISOString().slice(0, 10);
 const since = new Date(Date.now() - 60 * 24 * 3600e3).toISOString();
 
 const nfetch = (url, init = {}, version = '2022-06-28') => fetch(url, { ...init, headers: {
@@ -172,7 +172,8 @@ for (const t of (daftari.tasks || [])) {
 }
 
 // ---- Notion → دفتري ----
-const inbox = notion.filter(n => !n.done && n.due && n.due <= tomorrow)
+// the coming week, so tasks agreed in a chat show up in دفتري on their own
+const inbox = notion.filter(n => !n.done && n.due && n.due <= week)
   .map(({ id, title, cat, pri, due, link, desc }) => ({ id, title, cat, pri, per: '', due, link, desc }))
   .sort((a, b) => a.due.localeCompare(b.due));
 const sync = notion.map(({ id, title, done, due, link, edited }) => ({ id, title, done, due, link, edited }));

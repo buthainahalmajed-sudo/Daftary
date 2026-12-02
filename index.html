@@ -2129,9 +2129,18 @@ function offerNotionInbox(data){
     const lines = fresh.map(it=> [it.title, it.cat, it.pri, it.per, it.due, '', it.link, it.desc].map(clean).join(' | '));
     const items = importPlanFromText(lines.join('\n'));
     if(items.length !== fresh.length) return;
-    items.forEach((p,i)=>{ p.notionId = fresh[i].id; });
-    aiPlan = (aiPlan||[]).concat(items);
-    view = 'tasks';
+    /* Notion is the one list, and every task in it was agreed in a chat before
+       it was written there, so it goes straight in: no second approval here */
+    items.forEach((p,i)=>{
+      const n = fresh[i];
+      state.tasks.push({
+        id:'notion-'+n.id, notionId:n.id, title:p.text, goalId:p.goalId||null, category:p.category||null,
+        priority:p.priority||'متوسطة', period:p.period||null, due:p.due||null, link:p.link||null,
+        longNote:p.longNote||'', done:false, createdAt:todayStr()
+      });
+    });
+    state._pendingSync = true;
+    saveState();
     if(storageReady) render();
   }catch(e){ console.error('notion inbox', e); }
 }
