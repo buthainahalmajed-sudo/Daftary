@@ -2086,7 +2086,9 @@ function applyNotionSync(data){
     (state.tasks||[]).forEach(t=>{
       if(!t || t.recurType) return;
       const own = t.notionId || (String(t.id||'').startsWith('notion-')? t.id.slice(7) : '');
-      const n = (own && byId[own]) || (!own && byTitle[notionKey(t.title)]) || null;
+      /* pairing by title only for a task still open here: an old ticked-off task
+         with the same name as a live Notion one is a different task */
+      const n = (own && byId[own]) || (!own && !t.done && byTitle[notionKey(t.title)]) || null;
       if(!n) return;
       const before = t.updatedAt || 0;
       if(n.done){
@@ -2096,6 +2098,7 @@ function applyNotionSync(data){
         const due = n.due || null;
         if((t.due||null) !== due){ t.due = due; delete t.lapsedFrom; changed++; }
         if(n.link && !t.link){ t.link = n.link; changed++; }
+        if(n.title && t.title !== n.title){ t.title = n.title; changed++; }
       }
       if(!own){ t.notionId = n.id; changed++; }
     });

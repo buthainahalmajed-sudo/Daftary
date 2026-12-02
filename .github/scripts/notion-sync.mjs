@@ -107,8 +107,9 @@ const norm = s => String(s || '').replace(/[ً-ٟـ]/g, '').replace(/[أإآ]/g,
   .replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 const byTitle = new Map();
 for (const n of notion) { const k = norm(n.title); byTitle.set(k, byTitle.has(k) ? null : n); }
-const linkOf = t => t.notionId || (String(t.id || '').startsWith('notion-') ? t.id.slice(7) : '') ||
-  ((byTitle.get(norm(t.title)) || {}).id || '');
+// only tasks دفتري has paired with a page (it does so for open tasks with the
+// same title): a title alone is not enough to close or move a Notion task
+const linkOf = t => t.notionId || (String(t.id || '').startsWith('notion-') ? t.id.slice(7) : '');
 
 let wrote = 0;
 for (const t of (daftari.tasks || [])) {
