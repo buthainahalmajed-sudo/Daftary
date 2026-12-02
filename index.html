@@ -2767,7 +2767,24 @@ function mergeStates(theirs){
   return {added, updated, removed};
 }
 /* the single place the state is written to this device */
+/* any task that needs her voice (🎙️, a voice note, recording a reel's audio)
+   gets the recording action type, so all of them gather in one session. Only
+   fills an empty type: one she picked by hand stays. */
+const RECORDING_RE = /🎙|تسجيل|سجّل|سجل|فويس|(^|[\s«(])صوت/;
+function recordingActionType(){
+  const types = state.actionTypes || (state.actionTypes = []);
+  let t = types.find(a=> /تسجيل|صوت/.test(a));
+  if(!t){ t = 'تسجيل بصوتي'; types.push(t); }
+  return t;
+}
+function tagRecordingTasks(){
+  const open = (state.tasks||[]).filter(t=> !t.done && !t.actionType && RECORDING_RE.test(t.title||''));
+  if(!open.length) return;
+  const type = recordingActionType();
+  open.forEach(t=>{ t.actionType = type; });
+}
 async function persistState(){
+  try{ tagRecordingTasks(); }catch(e){}
   stampChanges();
   const json = JSON.stringify(state);
   await idbPut(json);
