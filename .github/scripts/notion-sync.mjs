@@ -183,6 +183,13 @@ const files = {
 };
 const open = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType).length;
 if (createErr) console.log('::warning::Notion create: ' + createErr);
+// what دفتري shows for today, to see why it is longer than Notion's
+{ const td = today;
+  const act = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && (!t.due || t.due <= td));
+  const lines = act.map(t => { const n = byId.get(linkOf(t));
+    return `${t.due || '-'} | ${n ? (n.done ? 'N:done' : 'N:' + (n.due || '-')) : (linkOf(t) ? 'N:?' : 'local')} | ${(t.createdAt || '')} | ${String(t.title).slice(0, 50)}`; });
+  console.log('::notice::TODAY ' + act.length + '%0A' + lines.join('%0A'));
+}
 console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created}`);
 const w = await gh(`/gists/${GIST_ID}`, { method: 'PATCH', body: JSON.stringify({ files }) });
 if (!w.ok) throw new Error('gist write ' + w.status + ' ' + await w.text());
