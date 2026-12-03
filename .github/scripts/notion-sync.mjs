@@ -117,6 +117,8 @@ for (const t of (daftari.tasks || [])) {
   if (!t || t.recurType) continue;
   const n = byId.get(linkOf(t)); if (!n) continue;
   if (!((t.updatedAt || 0) > n.edited)) continue;
+  // دفتري must have seen Notion's latest change first, or a stale value here would undo it
+  if ((t.notionSeen || 0) < n.edited) continue;
   // a task closed in Notion is never reopened from here: only closing and moving
   // travel this way, which is all she does to a task in دفتري
   if (n.done) continue;

@@ -2090,10 +2090,15 @@ function applyNotionSync(data){
          with the same name as a live Notion one is a different task */
       const n = (own && byId[own]) || (!own && !t.done && byTitle[notionKey(t.title)]) || null;
       if(!n) return;
-      const before = t.updatedAt || 0;
+      /* Notion wins for any change made there since this task last looked at it.
+         It used to compare with the task's own updatedAt, which every save here
+         bumps, so Notion's new dates were skipped and today stayed full. */
+      const seen = t.notionSeen || 0;
+      const fresh = (n.edited||0) > seen;
+      if(fresh) t.notionSeen = n.edited||0;
       if(n.done){
         if(!t.done){ t.done = true; t.doneAt = todayStr(); changed++; }
-      }else if((n.edited||0) > before){
+      }else if(fresh){
         if(t.done){ t.done = false; t.doneAt = null; changed++; }
         const due = n.due || null;
         if((t.due||null) !== due){ t.due = due; delete t.lapsedFrom; changed++; }
@@ -2993,6 +2998,8 @@ function taskActiveToday(t){
     /* a task explicitly scheduled for a future date isn't today's business yet —
        only surface it once its due date arrives (or if it's overdue, or dateless) */
     if(t.due && t.due > todayStr()) return false;
+    /* Claude's own tasks (🤖 / 🎨 by Claude) are tracked in Notion, not on her day */
+    if(/^\s*(🤖|🎨)/.test(t.title||'') || /^\s*كلود ي/.test(t.title||'')) return false;
     /* a task with no date waits for one: Notion sets every date, and an undated
        task kept piling into today until today had twenty-five. One added today
        still shows, so a quick capture is not lost. */
