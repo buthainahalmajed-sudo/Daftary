@@ -4684,18 +4684,42 @@ function renderDayFrame(dow){
 /* These counts used to be their own card sitting above يومك, saying in numbers
    what the task list right under it already showed. They live in that card's
    header now — same information, one card instead of two. */
+/* Today's numbers are read off the very list يومك draws — the top tasks plus
+   بقية مهام اليوم — and nothing else. They used to come from three different
+   rules: "planned" left out an overdue عالية task that still sat in the day,
+   the spread nudge counted every open dated task, and none of them collapsed a
+   task that sync had left twice under one id (shown once, counted twice). So the
+   header said 13 left, the nudge said 9, and the list held 5. Now what is left
+   is exactly what she can see. */
+function todayListTasks(){
+  const today = todayStr();
+  const isBacklog = t=> !t.recurType && !t.due && !t.period;   /* the folded بدون موعد list */
+  const uniq = arr=>{ const seen = new Set(); return arr.filter(t=> !seen.has(t.id) && seen.add(t.id)); };
+  const open = uniq([
+    ...topTasks(),
+    ...state.tasks.filter(t=> !taskDoneToday(t) && taskActiveToday(t) && !isBacklog(t))
+  ]);
+  const openIds = new Set(open.map(t=>t.id));
+  const done = uniq(state.tasks.filter(t=> !openIds.has(t.id) && (t.recurType
+    ? (t.lastDoneDate===today && taskActiveToday(t))
+    : (t.done && t.doneAt===today))));
+  return {open, done};
+}
 function homeProgressCounts(){
   const today = todayStr();
-  const plannedToday = tasksPlannedForDate(today);
-  const doneTodayCount = tasksDoneCountForDate(today, plannedToday);
+  const day = todayListTasks();
+  const plannedToday = day.open.length + day.done.length;
+  const doneTodayCount = day.done.length;
   const weekStart = startOfWeek(today);
   let plannedWeek = 0, doneWeek = 0;
   Array.from({length:7},(_,i)=>addDays(weekStart,i)).forEach(d=>{
-    const planned = tasksPlannedForDate(d);
+    if(d===today){ plannedWeek += plannedToday; doneWeek += doneTodayCount; return; }
+    const seen = new Set();
+    const planned = tasksPlannedForDate(d).filter(t=> !seen.has(t.id) && seen.add(t.id));
     plannedWeek += planned.length;
     doneWeek += tasksDoneCountForDate(d, planned);
   });
-  return {plannedToday:plannedToday.length, doneTodayCount, plannedWeek, doneWeek};
+  return {plannedToday, doneTodayCount, plannedWeek, doneWeek};
 }
 function homeProgressChip(){
   const c = homeProgressCounts();
@@ -5000,9 +5024,11 @@ function renderScheduleCard(){
   /* today keeps its open-ended backlog (overdue and undated tasks belong to
      "now"); another day shows exactly what's scheduled for it, recurrences
      included — same split renderTasksForDate already uses */
-  const pool = isToday
+  const seenIds = new Set();   /* a task sync left twice under one id is one task */
+  const pool = (isToday
     ? state.tasks.filter(t=> !taskDoneToday(t) && taskActiveToday(t))
-    : tasksShownForDate(dateStr).filter(t=> !taskDoneOnDate(t, dateStr));
+    : tasksShownForDate(dateStr).filter(t=> !taskDoneOnDate(t, dateStr)))
+    .filter(t=> !seenIds.has(t.id) && seenIds.add(t.id));
   /* The three that matter most are lifted out of the period lists and shown once
      at the top. They used to sit in their own card as well as inside the schedule,
      so the same task appeared twice on one screen and could be ticked in either. */
@@ -5060,6 +5086,7 @@ function renderScheduleCard(){
   const activeBox = timeBoxOf(period);
   const pinned = isToday && getLog(todayStr()).pinnedTop3;
   const restCount = rest.length;   /* everything left, including what has no hour */
+  const overload = isToday? todayOverload() : 0;
   return `
   <div class="card">
     <div class="card-title"><h3>${isToday? 'يومك' : 'جدول هذا اليوم'}</h3>${isToday && homeCardOn('progress')? homeProgressChip() : ''}</div>
@@ -5081,8 +5108,8 @@ function renderScheduleCard(){
       </div>
     </div>`:''}
     ${/* a day holding far more than fits gets one tap to spread it out */''}
-    ${isToday && todayOverload() > PLAN_PER_DAY? `
-    <button type="button" class="btn btn-block" id="spreadDay" style="margin:10px 0;">🗓️ يومك فيه ${todayOverload()} مهمة — وزّعيها على الأيام (${PLAN_PER_DAY} باليوم)</button>`:''}
+    ${isToday && overload > PLAN_PER_DAY? `
+    <button type="button" class="btn btn-block" id="spreadDay" style="margin:10px 0;">🗓️ يومك فيه ${overload} مهمة — وزّعيها على الأيام (${PLAN_PER_DAY} باليوم)</button>`:''}
     <details class="day-rest" data-sec="dayPeriods" ${collapsed?'':'open'}>
       <summary><span class="grow">بقية مهام اليوم${restCount? ` <span class="ptab-count">${restCount}</span>`:''}</span><span class="chev">▾</span></summary>
       <div class="details-body">
@@ -5890,8 +5917,8 @@ function planReschedule(){
 /* how many open one-off tasks sit on today right now (dated today or overdue) —
    the number behind the "spread my day" nudge */
 function todayOverload(){
-  const today = todayStr();
-  return (state.tasks||[]).filter(t=> !(t.done||t.doneAt) && !t.recurType && t.due && t.due<=today && !taskAwaitingDate(t)).length;
+  /* the one-off tasks actually listed in يومك — the same set the header counts */
+  return todayListTasks().open.filter(t=> !t.recurType).length;
 }
 function renderReschedulePanel(){
   if(!Array.isArray(state.planBuckets)) state.planBuckets = defaultPlanBuckets();
