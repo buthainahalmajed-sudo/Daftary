@@ -2033,6 +2033,7 @@ async function cloudPull(opts){
       }
       /* Notion's side of each task, folded in after the devices agree */
       if(applyNotionSync(data)) state._pendingSync = true;
+      if(dedupeNotionTasks()) state._pendingSync = true;
       try{ await persistState(); }catch(e){ noteStorageFailure(e); }
     }
     /* remember which revision this device is now based on */
@@ -2068,6 +2069,40 @@ const NOTION_SYNC_FILE = 'notion-sync.json';
 function notionKey(s){
   return String(s||'').replace(/[\u064B-\u065F\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي')
     .replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim().toLowerCase();
+}
+/* one Notion task = one task here. Copies came from import links, the inbox
+   and title pairing; the one carrying the link and the steps stays, the rest
+   go (their done state and attachments are kept on the survivor). */
+function dedupeNotionTasks(){
+  const tasks = state.tasks || [];
+  const keyOf = t => t.notionId || (String(t.id||'').startsWith('notion-')? t.id.slice(7) : '');
+  const score = t => (t.link?4:0) + ((t.longNote||'').length>20?2:0) + (keyOf(t)?1:0);
+  const groups = {};
+  tasks.forEach(t=>{
+    if(!t || t.recurType) return;
+    const k = keyOf(t); if(k) (groups['n:'+k] = groups['n:'+k] || []).push(t);
+  });
+  /* a local task with no Notion link but the same title as a linked open one */
+  const byTitle = {};
+  tasks.forEach(t=>{ if(t && !t.recurType && !t.done && keyOf(t)) byTitle[notionKey(t.title)] = keyOf(t); });
+  tasks.forEach(t=>{ if(t && !t.recurType && !t.done && !keyOf(t)){ const k = byTitle[notionKey(t.title)]; if(k) groups['n:'+k].push(t); } });
+  const drop = new Set();
+  Object.values(groups).forEach(g=>{
+    if(g.length < 2) return;
+    g.sort((a,b)=> score(b)-score(a));
+    const keep = g[0];
+    g.slice(1).forEach(t=>{
+      if(t.done && !keep.done){ keep.done = true; keep.doneAt = t.doneAt || todayStr(); }
+      if(!keep.link && t.link) keep.link = t.link;
+      if((t.longNote||'').length > (keep.longNote||'').length) keep.longNote = t.longNote;
+      (t.attachments||[]).forEach(a=>{ keep.attachments = keep.attachments || [];
+        if(!keep.attachments.some(x=> x.dataUrl===a.dataUrl)) keep.attachments.push(a); });
+      drop.add(t);
+    });
+  });
+  if(!drop.size) return 0;
+  state.tasks = tasks.filter(t=> !drop.has(t));
+  return drop.size;
 }
 function applyNotionSync(data){
   try{
@@ -2155,6 +2190,7 @@ function offerNotionInbox(data){
         longNote:p.longNote||'', done:false, createdAt:todayStr()
       });
     });
+    dedupeNotionTasks();
     state._pendingSync = true;
     saveState();
     if(storageReady) render();
