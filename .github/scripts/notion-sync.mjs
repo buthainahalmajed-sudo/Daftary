@@ -1,4 +1,3 @@
-// last forced run 2026-12-06T07:25
 // Keeps دفتري and Notion «مهام بثينة — القائمة الرئيسية» in step, in both directions.
 //
 // Notion → دفتري: writes notion-sync.json into the gist دفتري syncs with. It lists
@@ -193,6 +192,27 @@ const files = {
 };
 const open = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType).length;
 if (createErr) console.log('::warning::Notion create: ' + createErr);
+// tasks she ticked off that came back open, from the gist's own history
+try {
+  const cr = await gh(`/gists/${GIST_ID}/commits?per_page=60`);
+  const commits = cr.ok ? await cr.json() : [];
+  const weekAgo = Date.now() - 8 * 24 * 3600e3;
+  const wasDone = new Map();
+  for (const c of commits) {
+    if (Date.parse(c.committed_at) < weekAgo) break;
+    const vr = await gh(`/gists/${GIST_ID}/${c.version}`); if (!vr.ok) continue;
+    const v = await vr.json(); const f = v.files && v.files[DATA_FILE]; if (!f) continue;
+    let body = f.content;
+    if (f.truncated && f.raw_url) { const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${GIST_TOKEN}` } }); if (!r.ok) continue; body = await r.text(); }
+    let d; try { d = JSON.parse(body); } catch { continue; }
+    for (const t of (d.tasks || [])) if (t && t.done && !wasDone.has(t.id)) wasDone.set(t.id, t.doneAt || c.committed_at.slice(0, 10));
+  }
+  const back = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && wasDone.has(t.id));
+  console.log('::notice::REOPENED ' + back.length + '%0A' + back.map(t => `${t.id} | ${wasDone.get(t.id)} | ${linkOf(t) || '-'} | ${String(t.title).slice(0, 60)}`).join('%0A'));
+  const seen = new Map(); const dups = [];
+  for (const n of notion) { if (n.done) continue; const k = norm(n.title); if (seen.has(k)) dups.push(`${n.title.slice(0, 50)} | ${n.due || '-'} / ${seen.get(k).due || '-'}`); else seen.set(k, n); }
+  console.log('::notice::DUPS ' + dups.length + '%0A' + dups.join('%0A'));
+} catch (e) { console.log('::notice::history check failed ' + e.message); }
 // what دفتري shows for today, to see why it is longer than Notion's
 { const td = today;
   const act = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && (!t.due || t.due <= td));
