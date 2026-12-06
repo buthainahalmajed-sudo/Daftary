@@ -2105,6 +2105,13 @@ function applyNotionSync(data){
         /* the task in دفتري carries everything Notion has: the link and the
            steps (text, design, sticker), so she never has to look elsewhere */
         if(n.link && t.link !== n.link){ t.link = n.link; changed++; }
+        /* a design on Drive also lands in the task's attachments, so she
+           finds the picture where she looks for files */
+        { const m = /drive\.google\.com\/file\/d\/([\w-]+)/.exec(n.link||'');
+          if(m){ const url = 'https://drive.google.com/uc?export=view&id='+m[1];
+            t.attachments = t.attachments || [];
+            if(!t.attachments.some(a=> a && (a.dataUrl===url || a.driveId===m[1]))){
+              t.attachments.push({id:uid(), name:'🎨 التصميم', size:0, dataUrl:url, driveId:m[1]}); changed++; } } }
         if(n.desc){ const html = escapeHtml(n.desc).replace(/\n/g,'<br>');
           if(t.longNote !== html){ t.longNote = html; changed++; } }
         if(n.title && t.title !== n.title){ t.title = n.title; changed++; }
@@ -3345,7 +3352,7 @@ function renderGoalWizard(){
           ${goalWizard.attachments.map((a,i)=>`
             <div class="inbox-row" data-attach-row="${i}" style="align-items:center;">
               <span class="dot"></span>
-              <a href="${a.dataUrl}" download="${escapeHtml(a.name)}" style="flex:1;color:var(--petrol-dark);font-size:var(--t3);text-decoration:none;">📄 ${escapeHtml(a.name)} <span class="muted" style="font-size:var(--t1);">(${Math.round(a.size/1024)} كيلوبايت)</span></a>
+              <a href="${a.dataUrl}" ${/^https?:/.test(a.dataUrl||'')? 'target="_blank" rel="noopener"' : 'download="'+escapeHtml(a.name)+'"'} style="flex:1;color:var(--petrol-dark);font-size:var(--t3);text-decoration:none;">📄 ${escapeHtml(a.name)} <span class="muted" style="font-size:var(--t1);">(${a.size? Math.round(a.size/1024)+' كيلوبايت' : 'رابط'})</span></a>
               <button type="button" class="icon-btn" data-attach-del="${i}">✕</button>
             </div>`).join('')}
         </div>`:''}
@@ -5001,7 +5008,7 @@ function taskRowHtml(t, opts){
           </div>
         </div>`;
       })():''}
-      ${(t.attachments&&t.attachments.length)? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;width:100%;">${t.attachments.map(a=>`<a href="${a.dataUrl}" download="${escapeHtml(a.name)}" style="font-size:var(--t3);color:var(--petrol-dark);text-decoration:none;">📄 ${escapeHtml(a.name)}</a>`).join('')}</div>`:''}
+      ${(t.attachments&&t.attachments.length)? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;width:100%;">${t.attachments.map(a=>`<a href="${a.dataUrl}" ${/^https?:/.test(a.dataUrl||'')? 'target="_blank" rel="noopener"' : 'download="'+escapeHtml(a.name)+'"'} style="font-size:var(--t3);color:var(--petrol-dark);text-decoration:none;">📄 ${escapeHtml(a.name)}</a>`).join('')}</div>`:''}
       <div class="tr-acts">
         <button class="icon-btn" data-edit-task="${t.id}" title="تعديل">✎</button>
         <button class="icon-btn" data-del="${t.id}" title="حذف">✕</button>
@@ -6220,7 +6227,7 @@ function renderGoalCard(g){
     ${g.notes? `<p style="margin-top:8px;white-space:pre-wrap;font-size:var(--t3);line-height:1.7;">${escapeHtml(g.notes)}</p>`:''}
     ${(g.attachments||[]).length? `
       <div style="display:flex;flex-direction:column;gap:4px;margin-top:8px;">
-        ${g.attachments.map(a=>`<a href="${a.dataUrl}" download="${escapeHtml(a.name)}" style="font-size:var(--t3);color:var(--petrol-dark);text-decoration:none;">📄 ${escapeHtml(a.name)}</a>`).join('')}
+        ${g.attachments.map(a=>`<a href="${a.dataUrl}" ${/^https?:/.test(a.dataUrl||'')? 'target="_blank" rel="noopener"' : 'download="'+escapeHtml(a.name)+'"'} style="font-size:var(--t3);color:var(--petrol-dark);text-decoration:none;">📄 ${escapeHtml(a.name)}</a>`).join('')}
       </div>`:''}
     ${(!goalPillarId(g) && state.goalPillars.length)? `
     <select class="row-goal" data-goal-pillar="${g.id}" style="width:100%;margin-bottom:8px;">
@@ -9936,7 +9943,7 @@ function renderTaskDraft(){
             ${d.attachments.map((a,i)=>`
               <div class="inbox-row" data-tdattach-row="${i}" style="align-items:center;">
                 <span class="dot"></span>
-                <a href="${a.dataUrl}" download="${escapeHtml(a.name)}" style="flex:1;color:var(--petrol-dark);font-size:var(--t3);text-decoration:none;">📄 ${escapeHtml(a.name)} <span class="muted" style="font-size:var(--t1);">(${Math.round(a.size/1024)} كيلوبايت)</span></a>
+                <a href="${a.dataUrl}" ${/^https?:/.test(a.dataUrl||'')? 'target="_blank" rel="noopener"' : 'download="'+escapeHtml(a.name)+'"'} style="flex:1;color:var(--petrol-dark);font-size:var(--t3);text-decoration:none;">📄 ${escapeHtml(a.name)} <span class="muted" style="font-size:var(--t1);">(${a.size? Math.round(a.size/1024)+' كيلوبايت' : 'رابط'})</span></a>
                 <button type="button" class="icon-btn" data-tdattach-del="${i}">✕</button>
               </div>`).join('')}
           </div>`:''}
