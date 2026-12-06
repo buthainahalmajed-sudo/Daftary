@@ -1,4 +1,3 @@
-// last forced run 2026-12-03T10:16
 // Keeps دفتري and Notion «مهام بثينة — القائمة الرئيسية» in step, in both directions.
 //
 // Notion → دفتري: writes notion-sync.json into the gist دفتري syncs with. It lists
@@ -117,6 +116,13 @@ let wrote = 0;
 for (const t of (daftari.tasks || [])) {
   if (!t || t.recurType) continue;
   const n = byId.get(linkOf(t)); if (!n) continue;
+  // a task she ticked off in دفتري closes in Notion whatever was edited there
+  // since: a date moved in Notion must not keep a finished task open
+  if (t.done && !n.done) {
+    const r = await nfetch(`https://api.notion.com/v1/pages/${n.id}`, { method: 'PATCH', body: JSON.stringify({ properties: { 'الحالة': { status: { name: DONE } } } }) });
+    if (r.ok) { n.done = true; n.status = DONE; n.edited = Date.now(); wrote++; }
+    continue;
+  }
   if (!((t.updatedAt || 0) > n.edited)) continue;
   // دفتري must have seen Notion's latest change first, or a stale value here would undo it
   if ((t.notionSeen || 0) < n.edited) continue;

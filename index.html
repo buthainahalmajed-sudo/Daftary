@@ -2099,7 +2099,7 @@ function applyNotionSync(data){
       if(n.done){
         if(!t.done){ t.done = true; t.doneAt = todayStr(); changed++; }
       }else if(fresh){
-        if(t.done){ t.done = false; t.doneAt = null; changed++; }
+        /* never reopen a task she ticked off here: the sync closes it in Notion */
         const due = n.due || null;
         if((t.due||null) !== due){ t.due = due; delete t.lapsedFrom; changed++; }
         if(n.link && !t.link){ t.link = n.link; changed++; }
