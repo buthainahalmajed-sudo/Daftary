@@ -213,6 +213,8 @@ try {
   for (const n of notion) { if (n.done) continue; const k = norm(n.title); if (seen.has(k)) dups.push(`${n.title.slice(0, 50)} | ${n.due || '-'} / ${seen.get(k).due || '-'}`); else seen.set(k, n); }
   console.log('::notice::DUPS ' + dups.length + '%0A' + dups.join('%0A'));
 } catch (e) { console.log('::notice::history check failed ' + e.message); }
+{ const probe = (daftari.tasks || []).filter(t => t && /آخر ساعات/.test(t.title || ''));
+  console.log('::notice::PROBE ' + probe.map(t => `${t.title.slice(0,40)} | done:${!!t.done} | due:${t.due} | link:${t.link || '-'} | note:${(t.longNote || '').replace(/<[^>]+>/g,' ').slice(0,160)}`).join('%0A')); }
 // what دفتري shows for today, to see why it is longer than Notion's
 { const td = today;
   const act = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && (!t.due || t.due <= td));
