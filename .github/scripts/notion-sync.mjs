@@ -185,7 +185,7 @@ for (const t of (daftari.tasks || [])) {
 const inbox = notion.filter(n => !n.done && n.due && n.due <= week)
   .map(({ id, title, cat, pri, due, link, desc }) => ({ id, title, cat, pri, per: '', due, link, desc }))
   .sort((a, b) => a.due.localeCompare(b.due));
-const sync = notion.map(({ id, title, done, due, link, edited }) => ({ id, title, done, due, link, edited }));
+const sync = notion.map(({ id, title, done, due, link, desc, edited }) => ({ id, title, done, due, link, desc, edited }));
 const files = {
   [INBOX_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), items: inbox }, null, 1) },
   [SYNC_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), today, items: sync }) },

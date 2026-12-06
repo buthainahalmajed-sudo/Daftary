@@ -2102,7 +2102,11 @@ function applyNotionSync(data){
         /* never reopen a task she ticked off here: the sync closes it in Notion */
         const due = n.due || null;
         if((t.due||null) !== due){ t.due = due; delete t.lapsedFrom; changed++; }
-        if(n.link && !t.link){ t.link = n.link; changed++; }
+        /* the task in دفتري carries everything Notion has: the link and the
+           steps (text, design, sticker), so she never has to look elsewhere */
+        if(n.link && t.link !== n.link){ t.link = n.link; changed++; }
+        if(n.desc){ const html = escapeHtml(n.desc).replace(/\n/g,'<br>');
+          if(t.longNote !== html){ t.longNote = html; changed++; } }
         if(n.title && t.title !== n.title){ t.title = n.title; changed++; }
       }
       if(!own){ t.notionId = n.id; changed++; }
