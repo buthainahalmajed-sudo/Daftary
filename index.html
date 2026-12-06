@@ -2085,7 +2085,14 @@ function dedupeNotionTasks(){
   /* a local task with no Notion link but the same title as a linked open one */
   const byTitle = {};
   tasks.forEach(t=>{ if(t && !t.recurType && !t.done && keyOf(t)) byTitle[notionKey(t.title)] = keyOf(t); });
-  tasks.forEach(t=>{ if(t && !t.recurType && !t.done && !keyOf(t)){ const k = byTitle[notionKey(t.title)]; if(k) groups['n:'+k].push(t); } });
+  /* a local task with no Notion link whose title is the start of a linked one
+     («كاروسيل C3 «خرافة…»» next to «كاروسيل C3 «خرافة…»: انشريه الساعة ٨…») */
+  const linkedTitles = Object.keys(byTitle);
+  tasks.forEach(t=>{ if(t && !t.recurType && !t.done && !keyOf(t)){
+    const kt = notionKey(t.title); if(kt.length < 8) return;
+    let k = byTitle[kt];
+    if(!k){ const hits = linkedTitles.filter(x=> x.startsWith(kt)); if(hits.length===1) k = byTitle[hits[0]]; }
+    if(k) groups['n:'+k].push(t); } });
   const drop = new Set();
   Object.values(groups).forEach(g=>{
     if(g.length < 2) return;
