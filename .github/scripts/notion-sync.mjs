@@ -1,4 +1,4 @@
-// last forced run 2026-12-12T07:34:39Z
+// last forced run 2026-12-13T08:08:33Z
 // Keeps دفتري and Notion «مهام بثينة — القائمة الرئيسية» in step, in both directions.
 //
 // Notion → دفتري: writes notion-sync.json into the gist دفتري syncs with. It lists
