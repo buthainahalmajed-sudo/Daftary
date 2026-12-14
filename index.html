@@ -2475,6 +2475,7 @@ async function loadState(){
   weekRef = todayStr();
   if(!cloud.linked) await seedNov2026w1(loadOk);
   consumeImportLink();
+  consumeDoneLink();
   render();
 
   /* then the cloud — unless this device is still carrying something it never
@@ -2485,6 +2486,7 @@ async function loadState(){
        batch another device already added (and anything she deleted from it)
        is here first — and a failed sync waits for the next start */
     await seedNov2026w1(loadOk && reached);
+    settleDoneLink();
     render();
   }
   startAutoCloudSync();
@@ -2528,6 +2530,117 @@ function consumeImportLink(){
 }
 /* the app already open when the link is tapped: no reload happens, only the hash changes */
 window.addEventListener('hashchange', ()=>{ if(storageReady && consumeImportLink()) render(); });
+/* A link that ticks tasks off: …/#done=<names>
+   Same encoding as #import= — percent-encoded, "~~" between one task and the
+   next. Each name is matched to the task carrying exactly that text; the match
+   is ticked the way her own tap would tick it, and nothing else is touched.
+   The hash is cleared before anything runs, so a refresh never repeats it. */
+let doneReport = null;   /* {marked:[{title,n}], already:[title], missing:[title], checking} while its card is up */
+function consumeDoneLink(){
+  const m = /^#done=([\s\S]*)$/.exec(location.hash || '');
+  if(!m) return false;
+  let text = m[1];
+  try{ text = decodeURIComponent(text); }
+  catch(e){
+    try{ text = decodeURIComponent(text.replace(/%(?![0-9a-fA-F]{2})/g,'%25')); }catch(e2){}
+  }
+  try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){}
+  const names = Array.from(new Set(text.split(/~~|\r?\n/).map(doneLinkText).filter(Boolean)));
+  if(!names.length) return false;
+  doneReport = {marked:[], already:[], missing:names, checking:!!cloud.linked};
+  markDoneByName();
+  if(!doneReport.missing.length) doneReport.checking = false;
+  paintDoneReport();
+  return true;
+}
+/* spacing is the only thing forgiven: the words have to be the same ones */
+function doneLinkText(s){ return String(s||'').normalize('NFC').replace(/\s+/g,' ').trim(); }
+/* An import drops a leading bullet or number and any web address from a title.
+   A name sent back as it was first written gets the same trim before it is
+   given up on, or "1. كذا" would never find the "كذا" it became. */
+function doneLinkAsImported(s){
+  return doneLinkText(s.replace(/^[-•\d.\)]+\s*/,'').replace(/https?:\/\/[^\s|]+/,''));
+}
+/* goes through the names still missing, ticks what it finds, keeps the rest */
+function markDoneByName(){
+  const r = doneReport, today = todayStr(), left = [];
+  let changed = false;
+  r.missing.forEach(name=>{
+    const withText = x => x? (state.tasks||[]).filter(t=> t && doneLinkText(t.title)===x) : [];
+    let hits = withText(name);
+    if(!hits.length) hits = withText(doneLinkAsImported(name));
+    if(!hits.length){ left.push(name); return; }
+    const open = hits.filter(t=> t.recurType? t.lastDoneDate!==today : !t.done);
+    if(!open.length){ r.already.push(name); return; }
+    open.forEach(t=>{
+      if(t.recurType) t.lastDoneDate = today;   /* done for today; it still comes back on its next day */
+      else{ t.done = true; t.doneAt = today; t.doneStamp = Date.now(); }
+    });
+    r.marked.push({title:name, n:open.length});
+    changed = true;
+  });
+  r.missing = left;
+  if(changed) saveState();
+}
+/* A task added on another device may not have reached this one yet, so a name is
+   only reported missing once the cloud has been folded in. */
+function settleDoneLink(){
+  if(!doneReport || !doneReport.checking) return;
+  markDoneByName();
+  doneReport.checking = false;
+  paintDoneReport();
+}
+/* Lives outside #app: it has to show over whatever page or half-written form
+   she is on, and survive the redraws a sync causes. */
+function paintDoneReport(){
+  const old = document.getElementById('doneReport');
+  if(old) old.remove();
+  const r = doneReport;
+  if(!r) return;
+  const total = r.marked.reduce((s,x)=> s+x.n, 0);
+  const list = items => `<ul style="margin:4px 0 12px;padding-inline-start:20px;">${items.map(x=>`<li style="margin-bottom:4px;">${x}</li>`).join('')}</ul>`;
+  const headline = total===0? (r.checking? 'أدوّر على مهامك…' : 'ما تعلّمت أي مهمة') : total===1? '✅ تعلّمت مهمة وحدة خلصت' : total===2? '✅ تعلّمت مهمتين خلصت' : `✅ تعلّمت ${total} ${total<=10?'مهام':'مهمة'} خلصت`;
+  /* same sign consumeImportLink goes by: a copy with nothing of hers in it */
+  const emptyCopy = !r.checking && r.missing.length && (state.goals||[]).length===0 && (state.tasks||[]).every(t=>/^nov26w1-/.test(t.id));
+  const box = document.createElement('div');
+  box.id = 'doneReport';
+  box.setAttribute('role','dialog');
+  box.setAttribute('aria-modal','true');
+  box.setAttribute('aria-labelledby','doneReportTitle');
+  box.style.cssText = 'position:fixed;inset:0;z-index:999;background:rgba(31,58,61,.45);display:flex;align-items:center;justify-content:center;padding:16px;';
+  box.innerHTML = `
+  <div class="card" style="width:100%;max-width:440px;max-height:80vh;overflow:auto;margin:0;">
+    <div class="card-title"><h3 id="doneReportTitle">${headline}</h3></div>
+    ${r.marked.length? list(r.marked.map(x=> escapeHtml(x.title)+(x.n>1? ` <span class="muted">(${x.n} نسخ)</span>`:''))) : ''}
+    ${r.already.length? `<p style="font-weight:700;">كانت خالصة من قبل:</p>${list(r.already.map(escapeHtml))}` : ''}
+    ${r.missing.length? (r.checking
+      ? `<p class="muted" style="margin-bottom:12px;">⏳ باقي ${r.missing.length}، أدوّر عليها بالمزامنة…</p>`
+      : `<p style="font-weight:700;color:var(--rose-dark);">⚠️ ما انوجدت:</p>${list(r.missing.map(escapeHtml))}`) : ''}
+    ${emptyCopy? `<p class="muted" style="margin-bottom:12px;">ما لقيت مهامك هنا. غالبًا الرابط انفتح بمتصفح غير اللي تستخدمين فيه دفتري. افتحيه من مكانك المعتاد.</p>`:''}
+    <button type="button" class="btn btn-block" id="doneReportClose">تمام</button>
+  </div>`;
+  document.body.appendChild(box);
+  const close = document.getElementById('doneReportClose');
+  /* closed while names are still being looked up: the search carries on, and the
+     card comes back with the answer */
+  close.onclick = ()=>{ if(r.checking) box.remove(); else{ doneReport = null; paintDoneReport(); } };
+  close.focus({preventScroll:true});
+}
+/* the app already open when the link is tapped */
+window.addEventListener('hashchange', async ()=>{
+  if(!storageReady) return;
+  const a = document.activeElement;
+  const busy = settingsOpen || (a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA' || a.tagName==='SELECT' || a.isContentEditable));
+  if(!consumeDoneLink()) return;
+  if(!busy) render();
+  if(doneReport && doneReport.checking){
+    const mine = doneReport;
+    await (state._pendingSync? cloudPush() : cloudPull());
+    if(doneReport!==mine) return;   /* another link opened meanwhile */
+    settleDoneLink();
+    if(!busy) render();
+  }
+});
 /* ---- one-time batch: first week of November 2026 ----
    Added once and never again. The ids are fixed rather than random so two
    devices that both seed it end up holding the same items, which the merge
@@ -3593,7 +3706,7 @@ function safeToReload(){
   const a = document.activeElement;
   if(a && (a.tagName==='INPUT' || a.tagName==='TEXTAREA' || a.isContentEditable)) return false;
   if(taskDraft || goalWizard || visionWizard || unknownMap || financeSetupDraft ||
-     pathQualifyDraft || aiPlan || reschedPlan || socialDraft || weekPlanDraft || recoverScan ||
+     pathQualifyDraft || aiPlan || reschedPlan || doneReport || socialDraft || weekPlanDraft || recoverScan ||
      journalEditingId || plEditingId || top3Picker) return false;
   return true;
 }
