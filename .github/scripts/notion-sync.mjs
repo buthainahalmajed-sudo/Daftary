@@ -11,8 +11,11 @@
 // to a Notion page that was edited later in دفتري than in Notion, a different
 // done-state or date is written back to Notion.
 //
-// It also refreshes notion-inbox.json (open tasks due by tomorrow) as before, so
-// new Notion tasks still arrive in دفتري for her approval.
+// It also refreshes notion-inbox.json — every open task that is new in Notion (the
+// last 30 days) or due within the week — which دفتري adds on its own.
+//
+// «الخانة»: a select in Notion holding each task's slot, kept in step both ways (see
+// ensureSlotProp and the «الخانة, both ways» section).
 const { NOTION_TOKEN, GIST_TOKEN } = process.env;
 let GIST_ID = process.env.GIST_ID || '';
 const DB_ID = '4192c1980e0a81879b6fca51092545b6';
@@ -22,6 +25,36 @@ const INBOX_FILE = 'notion-inbox.json';
 const SYNC_FILE = 'notion-sync.json';
 const NOT_HERS = ['🤖 على كلوديا', '👤 حمزة'];
 const DONE = 'خلصت', OPEN = 'لم تبدأ';
+
+// ---- الخانة (the slot) ----
+// One of these per task, the same list دفتري holds in state.actionTypes. Notion keeps
+// it in a select called «الخانة»; the script creates that property if it is missing.
+const SLOT_PROP = 'الخانة';
+const SLOT_SOCIAL = '📲 سوشيال ميديا', SLOT_VOICE = '🎙️ تسجيل بصوتي', SLOT_SHOOT = '📸 تصوير',
+  SLOT_APPROVE = '✅ اعتماد وقرار', SLOT_SALES = '💰 بيع ومتابعة عميلات', SLOT_CLAUDE = '🤖 مجدول على كلود',
+  SLOT_ADMIN = '🗂️ إدارة وأمور ثانية', SLOT_PERSONAL = '👤 شخصي';
+const SOCIAL_SUBS = ['ستوري', 'ريل', 'كاروسيل', 'تيليجرام', 'منشور'];
+const SLOTS = [SLOT_SOCIAL, ...SOCIAL_SUBS.map(s => `${SLOT_SOCIAL}: ${s}`),
+  SLOT_VOICE, SLOT_SHOOT, SLOT_APPROVE, SLOT_SALES, SLOT_CLAUDE, SLOT_ADMIN, SLOT_PERSONAL];
+const SLOT_SET = new Set(SLOTS);
+const slotNorm = s => String(s || '').replace(/[ً-ٟـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').toLowerCase();
+// the same title rule دفتري uses (autoSlot in index.html), in the same order
+function inferSlot(title, personal) {
+  const s = String(title || ''), n = slotNorm(s);
+  const words = n.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ');
+  if (/^\s*🤖/.test(s) || /مجدول علي كلود/.test(n)) return SLOT_CLAUDE;
+  if (/🎙/.test(s) || /سجلي|تسجيل|صوت|فويس/.test(n)) return SLOT_VOICE;
+  if (/📸/.test(s) || /صوري|تصوير/.test(n)) return SLOT_SHOOT;
+  if (/✅/.test(s) || /اعتمدي|قرري|اختاري|راجعي/.test(n)) return SLOT_APPROVE;
+  if (/ستوري/.test(n)) return `${SLOT_SOCIAL}: ستوري`;
+  if (words.some(w => /^(ال|لل|بال|وال|ك|ب|ل|و)?ريل(ز|ات|ين)?$/.test(w))) return `${SLOT_SOCIAL}: ريل`;
+  if (/كاروسيل/.test(n)) return `${SLOT_SOCIAL}: كاروسيل`;
+  if (/تيليجرام/.test(n)) return `${SLOT_SOCIAL}: تيليجرام`;
+  if (words.some(w => /^(ال|وال)?(رد|ردود|ردا)$/.test(w)) || /عميل|مشترك|بيع/.test(n)) return SLOT_SALES;
+  if (personal) return SLOT_PERSONAL;
+  return SLOT_ADMIN;
+}
+const MAX_SLOT_WRITES = 150;   // per run, so a first run over a long list stays short
 if (!NOTION_TOKEN || !GIST_TOKEN) { console.error('NOTION_TOKEN and GIST_TOKEN secrets are required'); process.exit(1); }
 // any failure is printed as an Actions annotation, which shows on the run page
 process.on('uncaughtException', e => { console.log('::error::' + String(e && e.stack || e).replace(/\n/g, ' | ').slice(0, 900)); process.exit(1); });
@@ -70,10 +103,36 @@ function readPage(pg) {
     pri: P['أهم 3'] && P['أهم 3'].checkbox ? 'عالية' : 'متوسطة',
     link: (P['الرابط'] && P['الرابط'].url) || '',
     desc: [steps, doneWhen ? `تخلص لما: ${doneWhen}` : ''].filter(Boolean).join('\n'),
+    slot: (P[SLOT_PROP] && P[SLOT_PROP].select && P[SLOT_PROP].select.name) || '',
+    created: Date.parse(pg.created_time) || 0,
     edited: Date.parse(pg.last_edited_time) || 0,
   };
 }
 
+// the «الخانة» select must exist before anything is written to it: it is created here
+// when missing (all the values, so the board is ready), and a failure only turns the
+// slot sync off for this run — the rest of the sync does not depend on it
+async function ensureSlotProp() {
+  let base = null, props = null;
+  for (const [url, v] of [[`https://api.notion.com/v1/databases/${DB_ID}`, '2022-06-28'],
+                          [`https://api.notion.com/v1/data_sources/${DS_ID}`, '2025-09-03']]) {
+    try { const r = await nfetch(url, {}, v); if (r.ok) { props = (await r.json()).properties || {}; base = { url, v }; break; } } catch (e) { /* try the next */ }
+  }
+  if (!props) { console.log('::warning::slot sync off: could not read the Notion schema'); return false; }
+  const p = props[SLOT_PROP];
+  if (p && p.type === 'select') return true;
+  if (p) { console.log(`::warning::slot sync off: «${SLOT_PROP}» exists in Notion but is a ${p.type}, not a select`); return false; }
+  const body = JSON.stringify({ properties: { [SLOT_PROP]: { select: { options: SLOTS.map(name => ({ name })) } } } });
+  for (const [url, v] of [[base.url, base.v], [`https://api.notion.com/v1/data_sources/${DS_ID}`, '2025-09-03'],
+                          [`https://api.notion.com/v1/databases/${DB_ID}`, '2022-06-28']]) {
+    const r = await nfetch(url, { method: 'PATCH', body }, v);
+    if (r.ok) { console.log(`::notice::created the Notion property «${SLOT_PROP}»`); return true; }
+    console.log(`::warning::creating «${SLOT_PROP}» failed on ${url.split('/').slice(-2, -1)[0]}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  }
+  return false;
+}
+
+const HAS_SLOT = await ensureSlotProp();
 const pages = await query({ or: [
   { property: 'الحالة', status: { does_not_equal: DONE } },
   { timestamp: 'last_edited_time', last_edited_time: { on_or_after: since } },
@@ -102,6 +161,17 @@ if (df) {
     if (!raw.ok) throw new Error('could not read the full ' + DATA_FILE + ': ' + raw.status); body = await raw.text(); }
   daftari = JSON.parse(body || '{}');
 }
+
+// ---- the script's own slot writes ----
+// Writing «الخانة» into a page makes Notion stamp it as edited, and دفتري takes
+// Notion's version of any page edited since it last looked (dates, link, steps).
+// So an edit made only by this script must not look like one: each write is
+// remembered (the time Notion gave it, and the edit time before it), and while the
+// page's last edit is still exactly that one, it is reported with the earlier time.
+const SLOT_REC_FILE = 'notion-slot-writes.json';
+let slotRec = {};
+try { const f = gist.files && gist.files[SLOT_REC_FILE]; if (f && f.content) slotRec = JSON.parse(f.content) || {}; } catch { slotRec = {}; }
+for (const n of notion) { const r = slotRec[n.id]; if (r && n.edited === r.own) n.edited = r.before; }
 
 // ---- دفتري → Notion ----
 // the same title test دفتري uses, so both sides pair the same tasks
@@ -171,6 +241,7 @@ for (const t of (daftari.tasks || [])) {
   const steps = unhtml(t.longNote || t.note || '').trim();
   if (steps) props['الخطوات'] = { rich_text: rt(steps) };
   if (t.link) props['الرابط'] = { url: t.link };
+  if (HAS_SLOT) props[SLOT_PROP] = { select: { name: SLOT_SET.has(t.actionType) ? t.actionType : inferSlot(t.title, t.category === 'personal') } };
   const res = await nfetch('https://api.notion.com/v1/pages', { method: 'POST',
     body: JSON.stringify({ parent: { database_id: DB_ID }, properties: props }) });
   if (!res.ok) { const why = await res.text(); if (!createErr) createErr = res.status + ' ' + why.slice(0, 400); continue; }
@@ -178,16 +249,54 @@ for (const t of (daftari.tasks || [])) {
   known.add(k); created++;
   notion.push({ id: j.id.replace(/-/g, ''), title: t.title, done: false, status: OPEN, due,
     cat: props['المشروع'].select.name === 'شخصي' ? 'شخصية' : 'عمل', pri: 'متوسطة', link: t.link || '', desc: steps,
+    slot: props[SLOT_PROP] ? props[SLOT_PROP].select.name : '', created: Date.now(),
     edited: Date.parse(j.last_edited_time) || Date.now() });
 }
 
+// ---- الخانة, both ways ----
+// Notion → دفتري travels in notion-sync.json / notion-inbox.json (below). Here is the
+// other direction, and the first fill: a page with no slot gets دفتري's (or, for a page
+// only Notion has, the one the title rule gives); a page whose slot differs from the
+// task's takes the task's only when the task was changed after the page and دفتري had
+// seen the page's latest edit — otherwise Notion's choice stands and دفتري adopts it.
+let slotWrites = 0, slotErr = '';
+if (HAS_SLOT) {
+  const localOf = new Map();
+  for (const t of (daftari.tasks || [])) { if (!t || t.recurType) continue; const k = linkOf(t); if (k) localOf.set(k, t); }
+  for (const n of notion) {
+    if (slotWrites >= MAX_SLOT_WRITES) break;
+    if (n.done) continue;
+    const t = localOf.get(n.id);
+    const mine = t && SLOT_SET.has(t.actionType) ? t.actionType : '';
+    let want = '';
+    if (!n.slot) want = mine || inferSlot(n.title, n.cat === 'شخصية');
+    else if (mine && mine !== n.slot && (t.updatedAt || 0) > n.edited && (t.notionSeen || 0) >= n.edited) want = mine;
+    if (!want || want === n.slot) continue;
+    const r = await nfetch(`https://api.notion.com/v1/pages/${n.id}`, { method: 'PATCH',
+      body: JSON.stringify({ properties: { [SLOT_PROP]: { select: { name: want } } } }) });
+    if (!r.ok) { if (!slotErr) slotErr = r.status + ' ' + (await r.text()).slice(0, 300); continue; }
+    const j = await r.json();
+    slotRec[n.id] = { own: Date.parse(j.last_edited_time) || Date.now(), before: n.edited };
+    n.slot = want; slotWrites++;
+  }
+  if (slotErr) console.log('::warning::Notion slot write: ' + slotErr);
+}
+for (const id of Object.keys(slotRec)) if (!notion.some(n => n.id === id)) delete slotRec[id];
+
 // ---- Notion → دفتري ----
 // the coming week, so tasks agreed in a chat show up in دفتري on their own
-const inbox = notion.filter(n => !n.done && n.due && n.due <= week)
-  .map(({ id, title, cat, pri, due, link, desc }) => ({ id, title, cat, pri, per: '', due, link, desc }))
-  .sort((a, b) => a.due.localeCompare(b.due));
-const sync = notion.map(({ id, title, done, due, link, desc, edited }) => ({ id, title, done, due, link, desc, edited }));
+// every open task that is new in Notion (added in the last 30 days, whatever its date,
+// or none) or falls due within the week — so a task Claude adds there reaches دفتري on
+// its own. Postponed or cancelled ones are left out; دفتري skips what it already has
+// (by Notion id or title) and what she deleted there.
+const POSTPONED = /مؤجل|ملغ|ألغي|الغي|أرشيف|ارشيف|متوقف/;
+const recent = Date.now() - 30 * 24 * 3600e3;
+const inbox = notion.filter(n => !n.done && !POSTPONED.test(n.status || '') && ((n.due && n.due <= week) || n.created >= recent))
+  .map(({ id, title, cat, pri, due, link, desc, slot }) => ({ id, title, cat, pri, per: '', due, link, desc, slot }))
+  .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+const sync = notion.map(({ id, title, done, due, link, desc, slot, edited }) => ({ id, title, done, due, link, desc, slot, edited }));
 const files = {
+  [SLOT_REC_FILE]: { content: JSON.stringify(slotRec) },
   [INBOX_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), items: inbox }, null, 1) },
   [SYNC_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), today, items: sync }) },
 };
@@ -223,7 +332,7 @@ try {
     return `${t.due || '-'} | ${n ? (n.done ? 'N:done' : 'N:' + (n.due || '-')) : (linkOf(t) ? 'N:?' : 'local')} | ${(t.createdAt || '')} | ${String(t.title).slice(0, 50)}`; });
   console.log('::notice::TODAY ' + act.length + '%0A' + lines.join('%0A'));
 }
-console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created}`);
+console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
 const w = await gh(`/gists/${GIST_ID}`, { method: 'PATCH', body: JSON.stringify({ files }) });
 if (!w.ok) throw new Error('gist write ' + w.status + ' ' + await w.text());
 console.log(`notion: ${notion.length} task(s) listed · ${inbox.length} in the inbox · ${wrote} written back from دفتري · ${created} copied from دفتري`);
