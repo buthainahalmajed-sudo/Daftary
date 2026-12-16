@@ -23,7 +23,9 @@ const DS_ID = '4192c198-0e0a-81bf-8bd3-000b9ef953e6';
 const DATA_FILE = 'daftari-data.json';
 const INBOX_FILE = 'notion-inbox.json';
 const SYNC_FILE = 'notion-sync.json';
-const NOT_HERS = ['🤖 على كلوديا', '👤 حمزة'];
+const NOT_HERS = ['👤 حمزة'];
+// Claude's section is brought over too, on the Claude slot, so دفتري lists it under «كلود ينفذ»
+const CLAUDE_SECTION = '🤖 على كلوديا';
 const DONE = 'خلصت', OPEN = 'لم تبدأ';
 
 // ---- الخانة (the slot) ----
@@ -104,6 +106,7 @@ function readPage(pg) {
     link: (P['الرابط'] && P['الرابط'].url) || '',
     desc: [steps, doneWhen ? `تخلص لما: ${doneWhen}` : ''].filter(Boolean).join('\n'),
     slot: (P[SLOT_PROP] && P[SLOT_PROP].select && P[SLOT_PROP].select.name) || '',
+    claude: section === CLAUDE_SECTION,
     created: Date.parse(pg.created_time) || 0,
     edited: Date.parse(pg.last_edited_time) || 0,
   };
@@ -269,7 +272,7 @@ if (HAS_SLOT) {
     const t = localOf.get(n.id);
     const mine = t && SLOT_SET.has(t.actionType) ? t.actionType : '';
     let want = '';
-    if (!n.slot) want = mine || inferSlot(n.title, n.cat === 'شخصية');
+    if (!n.slot) want = n.claude ? SLOT_CLAUDE : (mine || inferSlot(n.title, n.cat === 'شخصية'));
     else if (mine && mine !== n.slot && (t.updatedAt || 0) > n.edited && (t.notionSeen || 0) >= n.edited) want = mine;
     if (!want || want === n.slot) continue;
     const r = await nfetch(`https://api.notion.com/v1/pages/${n.id}`, { method: 'PATCH',
@@ -291,7 +294,8 @@ for (const id of Object.keys(slotRec)) if (!notion.some(n => n.id === id)) delet
 // (by Notion id or title) and what she deleted there.
 const POSTPONED = /مؤجل|ملغ|ألغي|الغي|أرشيف|ارشيف|متوقف/;
 const recent = Date.now() - 30 * 24 * 3600e3;
-const inbox = notion.filter(n => !n.done && !POSTPONED.test(n.status || '') && ((n.due && n.due <= week) || n.created >= recent))
+for (const n of notion) if (n.claude) n.slot = SLOT_CLAUDE;   // Claude's section is the Claude slot, whatever was written
+const inbox = notion.filter(n => !n.done && !POSTPONED.test(n.status || '') && (n.claude || (n.due && n.due <= week) || n.created >= recent))
   .map(({ id, title, cat, pri, due, link, desc, slot }) => ({ id, title, cat, pri, per: '', due, link, desc, slot }))
   .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
 const sync = notion.map(({ id, title, done, due, link, desc, slot, edited }) => ({ id, title, done, due, link, desc, slot, edited }));
