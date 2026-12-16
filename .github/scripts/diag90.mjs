@@ -1,0 +1,24 @@
+const { GIST_TOKEN, GIST_ID } = process.env;
+const h = { Authorization: `Bearer ${GIST_TOKEN}`, Accept: 'application/vnd.github+json' };
+const r = await fetch('https://api.github.com/gists/' + GIST_ID, { headers: h });
+console.log('gist', r.status, 'ratelimit-remaining', r.headers.get('x-ratelimit-remaining'), 'reset', r.headers.get('x-ratelimit-reset'));
+const g = await r.json();
+const files = {};
+for (const [k, f] of Object.entries(g.files || {})) {
+  let body = f.content || '';
+  console.log('FILE', k, 'size', f.size, 'truncated', !!f.truncated, 'contentLen', body.length);
+  if (f.truncated && f.raw_url) body = await (await fetch(f.raw_url, { headers: h })).text();
+  try { files[k] = JSON.parse(body); } catch (e) { console.log('parse fail', k, e.message); }
+}
+const d = files['daftari-data.json'] || {}; const s = (files['notion-sync.json'] || {}).items || [];
+const rec = files['notion-slot-writes.json'] || {};
+const byId = new Map(s.map(n => [n.id, n]));
+const iso = x => x ? new Date(x).toISOString() : '-';
+for (const t of (d.tasks || [])) {
+  if (!/٩٠|90/.test(t.title || '')) continue;
+  const id = t.notionId || (String(t.id).startsWith('notion-') ? String(t.id).slice(7) : '');
+  const n = byId.get(id) || byId.get(id.replace(/-/g, '')) ;
+  console.log(['TASK', t.title.slice(0, 40), 'id=' + t.id, 'nid=' + id, 'due=' + t.due, 'done=' + !!t.done, 'seen=' + iso(t.notionSeen), 'upd=' + iso(t.updatedAt),
+    'N.due=' + (n && n.due), 'N.edited=' + iso(n && n.edited), 'rec=' + JSON.stringify(rec[id] || null), 'lapsed=' + (t.lapsedFrom || '-')].join(' | '));
+}
+console.log('sync sample id format', s[0] && s[0].id);
