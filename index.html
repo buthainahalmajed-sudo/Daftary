@@ -1519,14 +1519,17 @@ function autoSlot(title, category){
   const s = String(title||''), n = slotNorm(s);
   const words = n.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ');
   if(/^\s*🤖/.test(s) || /مجدول علي كلود/.test(n)) return SLOT_CLAUDE;   /* n has ى folded to ي */
-  if(/🎙/.test(s) || /سجلي|تسجيل|صوت|فويس/.test(n)) return SLOT_VOICE;
-  if(/📸/.test(s) || /صوري|تصوير/.test(n)) return SLOT_SHOOT;
-  if(/✅/.test(s) || /اعتمدي|قرري|اختاري|راجعي/.test(n)) return SLOT_APPROVE;
+  /* a story, reel, carousel or Telegram post sits under social media with all its
+     work — recording its voice and filming its shots too — so the social tasks are
+     in one place (her ask, 16 Dec). 🎙 / 📸 stay in the title for the sessions view. */
   if(/ستوري/.test(n)) return SLOT_SOCIAL+': ستوري';
   /* whole words, so «أبريل» is not a reel; a prefix («كريلز») still is */
   if(words.some(w=> /^(ال|لل|بال|وال|ك|ب|ل|و)?ريل(ز|ات|ين)?$/.test(w))) return SLOT_SOCIAL+': ريل';
   if(/كاروسيل/.test(n)) return SLOT_SOCIAL+': كاروسيل';
   if(/تيليجرام/.test(n)) return SLOT_SOCIAL+': تيليجرام';
+  if(/🎙/.test(s) || /سجلي|تسجيل|صوت|فويس/.test(n)) return SLOT_VOICE;
+  if(/📸/.test(s) || /صوري|تصوير/.test(n)) return SLOT_SHOOT;
+  if(/✅/.test(s) || /اعتمدي|قرري|اختاري|راجعي/.test(n)) return SLOT_APPROVE;
   if(words.some(w=> /^(ال|وال)?(رد|ردود|ردا)$/.test(w)) || /عميل|مشترك|بيع/.test(n)) return SLOT_SALES;
   if(category==='personal' || category==='شخصية') return SLOT_PERSONAL;
   return SLOT_ADMIN;
@@ -1771,7 +1774,7 @@ function getLog(dateStr){
 /* stamped on every release so she can read, on the device itself, which version
    she is actually running — several rounds today were spent on "is this the new
    code or a cached copy?" with no way to tell from the screen */
-const APP_BUILD = '2026-12-16 · 124';
+const APP_BUILD = '2026-12-16 · 125';
 const CLOUD_FILENAME = 'daftari-data.json';
 let cloud = {token:'', gistId:'', linked:false};
 let cloudStatus = 'idle'; /* idle | syncing | synced | error */
