@@ -1771,7 +1771,7 @@ function getLog(dateStr){
 /* stamped on every release so she can read, on the device itself, which version
    she is actually running — several rounds today were spent on "is this the new
    code or a cached copy?" with no way to tell from the screen */
-const APP_BUILD = '2026-12-16 · 123';
+const APP_BUILD = '2026-12-16 · 124';
 const CLOUD_FILENAME = 'daftari-data.json';
 let cloud = {token:'', gistId:'', linked:false};
 let cloudStatus = 'idle'; /* idle | syncing | synced | error */
@@ -2072,6 +2072,31 @@ function loadCloudCfg(){
 }
 function saveCloudCfg(){
   try{ localStorage.setItem('plannerCloudCfg', JSON.stringify(cloud)); }catch(e){}
+}
+/* ---- Notion now, on the ☁️ button ----
+   The Action that copies Notion into the gist runs by itself every few minutes.
+   Pressing ☁️ also asks GitHub to run it this second, so a task just added or
+   moved in Notion lands here within about a minute (the app pulls every minute
+   while open). It needs its own small key: a fine-grained token for the Daftary
+   repo with only «Actions: Read and write». The key stays on this device only
+   (its own localStorage entry): it is never written to the gist or the repo. */
+const NOTION_RUN_KEY = 'daftaryActionsToken';
+const NOTION_RUN_URL = 'https://api.github.com/repos/buthainahalmajed-sudo/Daftary/actions/workflows/notion-inbox.yml/dispatches';
+let notionRunMsg = '';
+function notionRunToken(){ try{ return localStorage.getItem(NOTION_RUN_KEY) || ''; }catch(e){ return ''; } }
+async function runNotionSyncNow(){
+  const tok = notionRunToken();
+  if(!tok){ notionRunMsg = 'للمزامنة الفورية مع نوشن: حطي مفتاحها في «بيانات الربط»'; return false; }
+  try{
+    const r = await fetch(NOTION_RUN_URL, { method:'POST',
+      headers:{ 'Authorization':'Bearer '+tok, 'Accept':'application/vnd.github+json', 'Content-Type':'application/json' },
+      body: JSON.stringify({ ref:'main' }) });
+    if(r.status===204){ notionRunMsg = '✓ طلبت مهام نوشن، توصل خلال دقيقة'; return true; }
+    notionRunMsg = (r.status===401 || r.status===403 || r.status===404)
+      ? 'مفتاح المزامنة الفورية ما اشتغل ('+r.status+')، تأكدي إنه لمستودع Daftary وفيه صلاحية Actions'
+      : 'ما قدرت أطلب نوشن الحين ('+r.status+')، المزامنة التلقائية شغالة كل ٥ دقائق';
+  }catch(e){ notionRunMsg = 'ما قدرت أطلب نوشن الحين، المزامنة التلقائية شغالة كل ٥ دقائق'; }
+  return false;
 }
 function ghHeaders(extra){
   return Object.assign({ 'Authorization':'token '+cloud.token, 'Accept':'application/vnd.github+json' }, extra||{});
@@ -3879,6 +3904,7 @@ function renderSettings(){
         </h3>
         <button class="icon-btn" id="closeSettings">✕</button>
       </div>
+      ${cloud.linked && notionRunMsg? `<p class="help-text" style="margin-top:0;">${escapeHtml(notionRunMsg)}</p>`:''}
       ${!cloud.linked? `
       ${helpNote('cloudLink','اربطي دفتري بـ GitHub Gist عشان يتزامن تلقائيًا بين أجهزتك. تحتاجين Gist ID وToken.')}
         <div class="field">
@@ -4028,6 +4054,14 @@ function renderSettings(){
             </div>
           </div>
           ${helpNote('auto9','انسخي الاثنين وحطيهم بنفس الحقول بأي جهاز ثاني، واضغطي فيه «اسحبي بيانات موجودة من جهاز مرتبط فعليًا».')}
+          <div class="field">
+            <label>مفتاح المزامنة الفورية مع نوشن ${notionRunToken()? '✓':''}</label>
+            <div style="display:flex;gap:8px;">
+              <input type="password" id="notionRunToken" placeholder="${notionRunToken()? 'محفوظ بهذا الجهاز' : 'github_pat_…'}" autocomplete="off" style="direction:ltr;text-align:left;flex:1;"/>
+              <button type="button" class="icon-btn" id="saveNotionRunToken">حفظ</button>
+            </div>
+          </div>
+          ${helpNote('notionRun','مع هذا المفتاح، زر ☁️ يجيب مهام نوشن خلال دقيقة بدل ما تنتظرين الدور التلقائي. ينحفظ بهذا الجهاز بس، وما ينرفع لأي مكان.')}
         </div>`:''}
 
         ${syncPane==='unlink'? `
@@ -4303,6 +4337,9 @@ function attachSettingsEvents(){
   const syncNowQuick = document.getElementById('syncNowQuick');
   if(syncNowQuick) syncNowQuick.onclick = async ()=>{
     cloudStatus='syncing'; render();
+    /* Notion too: GitHub copies it into the gist, and the minute pull brings it here */
+    const asked = await runNotionSyncNow();
+    if(asked) setTimeout(()=>{ if(cloud.linked && !cloudPushInFlight) (state._pendingSync? cloudPush() : cloudPull()).then(()=>{ if(settingsOpen) paintSyncStatus(); else render(); }); }, 75000);
     /* a push reads the cloud and merges before writing, so this covers both
        directions whether or not this device is holding anything */
     if(state._pendingSync) await cloudPush(); else await cloudPull();
@@ -4464,6 +4501,13 @@ function attachSettingsEvents(){
     popStamp('رجعت بياناتك','الحمدلله');
     render();
   });
+  const saveNotionRun = document.getElementById('saveNotionRunToken');
+  if(saveNotionRun) saveNotionRun.onclick = async ()=>{
+    const v = (document.getElementById('notionRunToken').value||'').trim();
+    try{ if(v) localStorage.setItem(NOTION_RUN_KEY, v); else localStorage.removeItem(NOTION_RUN_KEY); }catch(e){}
+    if(v) await runNotionSyncNow(); else notionRunMsg = '';
+    render();
+  };
   document.querySelectorAll('[data-copy-link]').forEach(b=> b.onclick = async ()=>{
     const val = b.dataset.copyLink==='gistId'? cloud.gistId : cloud.token;
     try{ if(navigator.clipboard) await navigator.clipboard.writeText(val); }catch(e){}
