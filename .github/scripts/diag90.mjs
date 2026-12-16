@@ -1,5 +1,6 @@
-const { GIST_TOKEN, GIST_ID } = process.env;
+const { GIST_TOKEN } = process.env; let GIST_ID = process.env.GIST_ID || '';
 const h = { Authorization: `Bearer ${GIST_TOKEN}`, Accept: 'application/vnd.github+json' };
+if (!GIST_ID) for (let p = 1; p <= 5 && !GIST_ID; p++) { const l = await (await fetch('https://api.github.com/gists?per_page=100&page=' + p, { headers: h })).json(); if (!l.length) break; const g = l.find(g => g.files && g.files['daftari-data.json']); if (g) GIST_ID = g.id; }
 const r = await fetch('https://api.github.com/gists/' + GIST_ID, { headers: h });
 console.log('gist', r.status, 'ratelimit-remaining', r.headers.get('x-ratelimit-remaining'), 'reset', r.headers.get('x-ratelimit-reset'));
 const g = await r.json();
