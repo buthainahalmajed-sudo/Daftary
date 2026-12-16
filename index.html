@@ -1771,7 +1771,7 @@ function getLog(dateStr){
 /* stamped on every release so she can read, on the device itself, which version
    she is actually running — several rounds today were spent on "is this the new
    code or a cached copy?" with no way to tell from the screen */
-const APP_BUILD = '2026-12-16 · 124';
+const APP_BUILD = '2026-12-16 · 126';
 const CLOUD_FILENAME = 'daftari-data.json';
 let cloud = {token:'', gistId:'', linked:false};
 let cloudStatus = 'idle'; /* idle | syncing | synced | error */
@@ -2129,6 +2129,17 @@ async function cloudPull(opts){
     const res = await fetch('https://api.github.com/gists/'+cloud.gistId, { headers: ghHeaders() });
     if(!res.ok) throw await ghError('فشل الاتصال بالسحاب', res);
     const data = await res.json();
+    /* GitHub cuts a gist's files short once the whole reply is big (the data file
+       alone is over half a megabyte), so Notion's two files came back cut and
+       unreadable: dates, steps and new tasks from Notion never landed. Read the
+       full copy of each before using it. */
+    for(const name of ['notion-sync.json', 'notion-inbox.json']){
+      const nf = data.files && data.files[name];
+      if(nf && nf.truncated && nf.raw_url){
+        try{ const rr = await fetch(nf.raw_url); if(rr.ok){ nf.content = await rr.text(); nf.truncated = false; } }
+        catch(e){ console.error('notion file', name, e); }
+      }
+    }
     const file = data.files && data.files[CLOUD_FILENAME];
     if(!file) throw new Error('ما لقيت ملف البيانات داخل الـ Gist، تأكدي من اسم الملف.');
     /* GitHub cuts a large file's body short in this reply and hands over a raw_url
