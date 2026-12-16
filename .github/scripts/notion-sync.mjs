@@ -49,13 +49,14 @@ function inferSlot(title, personal) {
   const s = String(title || ''), n = slotNorm(s);
   const words = n.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ');
   if (/^\s*🤖/.test(s) || /مجدول علي كلود/.test(n)) return SLOT_CLAUDE;
-  if (/🎙/.test(s) || /سجلي|تسجيل|صوت|فويس/.test(n)) return SLOT_VOICE;
-  if (/📸/.test(s) || /صوري|تصوير/.test(n)) return SLOT_SHOOT;
-  if (/✅/.test(s) || /اعتمدي|قرري|اختاري|راجعي/.test(n)) return SLOT_APPROVE;
+  // social first: a story, reel, carousel or Telegram post with its voice and shots
   if (/ستوري/.test(n)) return `${SLOT_SOCIAL}: ستوري`;
   if (words.some(w => /^(ال|لل|بال|وال|ك|ب|ل|و)?ريل(ز|ات|ين)?$/.test(w))) return `${SLOT_SOCIAL}: ريل`;
   if (/كاروسيل/.test(n)) return `${SLOT_SOCIAL}: كاروسيل`;
   if (/تيليجرام/.test(n)) return `${SLOT_SOCIAL}: تيليجرام`;
+  if (/🎙/.test(s) || /سجلي|تسجيل|صوت|فويس/.test(n)) return SLOT_VOICE;
+  if (/📸/.test(s) || /صوري|تصوير/.test(n)) return SLOT_SHOOT;
+  if (/✅/.test(s) || /اعتمدي|قرري|اختاري|راجعي/.test(n)) return SLOT_APPROVE;
   if (words.some(w => /^(ال|وال)?(رد|ردود|ردا)$/.test(w)) || /عميل|مشترك|بيع/.test(n)) return SLOT_SALES;
   if (personal) return SLOT_PERSONAL;
   return SLOT_ADMIN;
@@ -269,7 +270,8 @@ for (const t of (daftari.tasks || [])) {
 // only Notion has, the one the title rule gives); a page whose slot differs from the
 // task's takes the task's only when the task was changed after the page and دفتري had
 // seen the page's latest edit — otherwise Notion's choice stands and دفتري adopts it.
-let slotWrites = 0, slotErr = '';
+let slotWrites = 0, slotErr = '', socialMoves = 0;
+const SOCIAL_FROM = new Set([SLOT_VOICE, SLOT_SHOOT, SLOT_APPROVE, SLOT_ADMIN, SLOT_SOCIAL]);
 const localOf = new Map();
 for (const t of (daftari.tasks || [])) { if (!t || t.recurType) continue; const k = linkOf(t); if (k) localOf.set(k, t); }
 if (HAS_SLOT) {
@@ -278,15 +280,21 @@ if (HAS_SLOT) {
     if (n.done) continue;
     const t = localOf.get(n.id);
     const mine = t && SLOT_SET.has(t.actionType) ? t.actionType : '';
-    let want = '';
-    if (!n.slot) want = n.claude ? SLOT_CLAUDE : (mine || inferSlot(n.title, n.cat === 'شخصية'));
+    let want = '', moveSocial = false;
+    // a story, reel, carousel or Telegram task — its voice and shots included — sits
+    // under social media (her ask, 16 Dec), even when it was filed as voice, filming,
+    // approval or admin before. This write is not hidden from دفتري: it should take it.
+    const social = n.claude ? '' : inferSlot(n.title, n.cat === 'شخصية');
+    if (social.startsWith(SLOT_SOCIAL + ':') && (!n.slot || SOCIAL_FROM.has(n.slot))) { want = social; moveSocial = true; }
+    else if (!n.slot) want = n.claude ? SLOT_CLAUDE : (mine || inferSlot(n.title, n.cat === 'شخصية'));
     else if (mine && mine !== n.slot && (t.updatedAt || 0) > n.edited && (t.notionSeen || 0) >= n.edited) want = mine;
     if (!want || want === n.slot) continue;
     const r = await nfetch(`https://api.notion.com/v1/pages/${n.id}`, { method: 'PATCH',
       body: JSON.stringify({ properties: { [SLOT_PROP]: { select: { name: want } } } }) });
     if (!r.ok) { if (!slotErr) slotErr = r.status + ' ' + (await r.text()).slice(0, 300); continue; }
     const j = await r.json();
-    slotRec[n.id] = { own: Date.parse(j.last_edited_time) || Date.now(), before: n.edited };
+    if (moveSocial) { n.edited = Date.parse(j.last_edited_time) || Date.now(); delete slotRec[n.id]; socialMoves++; }
+    else slotRec[n.id] = { own: Date.parse(j.last_edited_time) || Date.now(), before: n.edited };
     n.slot = want; slotWrites++;
   }
   if (slotErr) console.log('::warning::Notion slot write: ' + slotErr);
@@ -364,7 +372,7 @@ if (DIAG) { const td = today;
     return `${t.due || '-'} | ${n ? (n.done ? 'N:done' : 'N:' + (n.due || '-')) : (linkOf(t) ? 'N:?' : 'local')} | ${(t.createdAt || '')} | ${String(t.title).slice(0, 50)}`; });
   console.log('::notice::TODAY ' + act.length + '%0A' + lines.join('%0A'));
 }
-console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites} · علّمت أُرسلت: ${sentWrites}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
+console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites} · علّمت أُرسلت: ${sentWrites} · انتقلت للسوشيال: ${socialMoves}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
 // write only when Notion's side changed: each write is a new gist revision, and this
 // now runs every few minutes (generatedAt alone is not a change)
 const bodyOf = c => { try { const o = JSON.parse(c); if (o && typeof o === 'object') delete o.generatedAt; return JSON.stringify(o); } catch { return null; } };
