@@ -1,22 +1,46 @@
 name: Notion ↔ دفتري (مزامنة المهام)
+# GitHub runs scheduled jobs on this repo only once or twice a day, not twice an
+# hour, so a change in Notion could wait half a day to reach دفتري. Each run now
+# syncs every 5 minutes for about five and a half hours, then starts the next run
+# itself, so the chain never stops. The schedule stays only to restart the chain if
+# it ever breaks. A new run (a push of the script, the schedule, a manual run)
+# replaces the one in progress, so a change to the script takes effect at once.
+# To stop the chain: disable this workflow on the Actions page.
 on:
   schedule:
-    # GitHub may run a scheduled job late or skip one, so it is asked twice an hour
     - cron: '7,37 * * * *'
   workflow_dispatch: {}
   push:
     branches: [main]
     paths: ['.github/scripts/notion-sync.mjs', '.github/workflows/notion-inbox.yml']
-concurrency: { group: notion-sync, cancel-in-progress: false }
+concurrency: { group: notion-sync, cancel-in-progress: true }
+permissions: { contents: read, actions: write }
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
-      - run: node .github/scripts/notion-sync.mjs
+      - name: sync every 5 minutes
+        run: |
+          end=$(( $(date +%s) + 330*60 ))
+          n=0; last=0
+          while :; do
+            n=$((n+1))
+            if DIAG=$([ $n -eq 1 ] && echo 1 || echo 0) node .github/scripts/notion-sync.mjs; then last=0
+            else last=1; echo "::warning::sync round $n failed"; fi
+            [ $(date +%s) -ge $end ] && break
+            sleep 300
+          done
+          exit $last
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
           GIST_ID: ${{ secrets.GIST_ID }}
+      - name: start the next run
+        if: ${{ !cancelled() }}
+        run: gh workflow run notion-inbox.yml --ref main -R "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

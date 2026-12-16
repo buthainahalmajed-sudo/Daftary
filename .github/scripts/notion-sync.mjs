@@ -1,4 +1,3 @@
-// last forced run 2026-12-13T08:34:54Z
 // Keeps دفتري and Notion «مهام بثينة — القائمة الرئيسية» in step, in both directions.
 //
 // Notion → دفتري: writes notion-sync.json into the gist دفتري syncs with. It lists
@@ -11,8 +10,12 @@
 // to a Notion page that was edited later in دفتري than in Notion, a different
 // done-state or date is written back to Notion.
 //
-// It also refreshes notion-inbox.json — every open task that is new in Notion (the
-// last 30 days) or due within the week — which دفتري adds on its own.
+// It also refreshes notion-inbox.json — every open task of hers in Notion, whatever its
+// date or age — which دفتري adds on its own, and ticks «أُرسلت لدفتري» on each page
+// once دفتري holds it.
+//
+// The workflow runs this every few minutes (see notion-inbox.yml); the gist is written
+// only when Notion's side changed, and the slower diagnostics run once per round.
 //
 // «الخانة»: a select in Notion holding each task's slot, kept in step both ways (see
 // ensureSlotProp and the «الخانة, both ways» section).
@@ -32,6 +35,7 @@ const DONE = 'خلصت', OPEN = 'لم تبدأ';
 // One of these per task, the same list دفتري holds in state.actionTypes. Notion keeps
 // it in a select called «الخانة»; the script creates that property if it is missing.
 const SLOT_PROP = 'الخانة';
+const SENT_PROP = 'أُرسلت لدفتري', SENT_DATE_PROP = 'تاريخ الإرسال';
 const SLOT_SOCIAL = '📲 سوشيال ميديا', SLOT_VOICE = '🎙️ تسجيل بصوتي', SLOT_SHOOT = '📸 تصوير',
   SLOT_APPROVE = '✅ اعتماد وقرار', SLOT_SALES = '💰 بيع ومتابعة عميلات', SLOT_CLAUDE = '🤖 مجدول على كلود',
   SLOT_ADMIN = '🗂️ إدارة وأمور ثانية', SLOT_PERSONAL = '👤 شخصي';
@@ -107,6 +111,7 @@ function readPage(pg) {
     desc: [steps, doneWhen ? `تخلص لما: ${doneWhen}` : ''].filter(Boolean).join('\n'),
     slot: (P[SLOT_PROP] && P[SLOT_PROP].select && P[SLOT_PROP].select.name) || '',
     claude: section === CLAUDE_SECTION,
+    sent: !!(P[SENT_PROP] && P[SENT_PROP].checkbox),
     created: Date.parse(pg.created_time) || 0,
     edited: Date.parse(pg.last_edited_time) || 0,
   };
@@ -115,6 +120,7 @@ function readPage(pg) {
 // the «الخانة» select must exist before anything is written to it: it is created here
 // when missing (all the values, so the board is ready), and a failure only turns the
 // slot sync off for this run — the rest of the sync does not depend on it
+let SCHEMA = {};
 async function ensureSlotProp() {
   let base = null, props = null;
   for (const [url, v] of [[`https://api.notion.com/v1/databases/${DB_ID}`, '2022-06-28'],
@@ -122,6 +128,7 @@ async function ensureSlotProp() {
     try { const r = await nfetch(url, {}, v); if (r.ok) { props = (await r.json()).properties || {}; base = { url, v }; break; } } catch (e) { /* try the next */ }
   }
   if (!props) { console.log('::warning::slot sync off: could not read the Notion schema'); return false; }
+  SCHEMA = props;
   const p = props[SLOT_PROP];
   if (p && p.type === 'select') return true;
   if (p) { console.log(`::warning::slot sync off: «${SLOT_PROP}» exists in Notion but is a ${p.type}, not a select`); return false; }
@@ -263,9 +270,9 @@ for (const t of (daftari.tasks || [])) {
 // task's takes the task's only when the task was changed after the page and دفتري had
 // seen the page's latest edit — otherwise Notion's choice stands and دفتري adopts it.
 let slotWrites = 0, slotErr = '';
+const localOf = new Map();
+for (const t of (daftari.tasks || [])) { if (!t || t.recurType) continue; const k = linkOf(t); if (k) localOf.set(k, t); }
 if (HAS_SLOT) {
-  const localOf = new Map();
-  for (const t of (daftari.tasks || [])) { if (!t || t.recurType) continue; const k = linkOf(t); if (k) localOf.set(k, t); }
   for (const n of notion) {
     if (slotWrites >= MAX_SLOT_WRITES) break;
     if (n.done) continue;
@@ -284,18 +291,37 @@ if (HAS_SLOT) {
   }
   if (slotErr) console.log('::warning::Notion slot write: ' + slotErr);
 }
+// ---- «أُرسلت لدفتري» ----
+// A page is marked sent (with the day) once دفتري holds a task linked to it, so
+// Notion shows at a glance what has reached دفتري. Like the slot, this write is the
+// script's own: it is remembered so دفتري does not take it for a change in Notion.
+let sentWrites = 0, sentErr = '';
+const HAS_SENT = !!(SCHEMA[SENT_PROP] && SCHEMA[SENT_PROP].type === 'checkbox');
+const HAS_SENT_DATE = !!(SCHEMA[SENT_DATE_PROP] && SCHEMA[SENT_DATE_PROP].type === 'date');
+if (HAS_SENT) {
+  for (const n of notion) {
+    if (sentWrites >= MAX_SLOT_WRITES) break;
+    if (n.done || n.sent || !localOf.has(n.id)) continue;
+    const props = { [SENT_PROP]: { checkbox: true } };
+    if (HAS_SENT_DATE) props[SENT_DATE_PROP] = { date: { start: today } };
+    const r = await nfetch(`https://api.notion.com/v1/pages/${n.id}`, { method: 'PATCH', body: JSON.stringify({ properties: props }) });
+    if (!r.ok) { if (!sentErr) sentErr = r.status + ' ' + (await r.text()).slice(0, 300); continue; }
+    const j = await r.json();
+    slotRec[n.id] = { own: Date.parse(j.last_edited_time) || Date.now(), before: n.edited };
+    n.sent = true; sentWrites++;
+  }
+  if (sentErr) console.log('::warning::Notion sent mark: ' + sentErr);
+}
 for (const id of Object.keys(slotRec)) if (!notion.some(n => n.id === id)) delete slotRec[id];
 
 // ---- Notion → دفتري ----
-// the coming week, so tasks agreed in a chat show up in دفتري on their own
-// every open task that is new in Notion (added in the last 30 days, whatever its date,
-// or none) or falls due within the week — so a task Claude adds there reaches دفتري on
-// its own. Postponed or cancelled ones are left out; دفتري skips what it already has
-// (by Notion id or title) and what she deleted there.
+// every open task of hers in Notion, whatever its date (or none) and however old, so
+// every task Claude adds there reaches دفتري on its own, with no button to press.
+// Postponed or cancelled ones are left out; دفتري skips what it already has (by Notion
+// id or title) and what she deleted there.
 const POSTPONED = /مؤجل|ملغ|ألغي|الغي|أرشيف|ارشيف|متوقف/;
-const recent = Date.now() - 30 * 24 * 3600e3;
 for (const n of notion) if (n.claude) n.slot = SLOT_CLAUDE;   // Claude's section is the Claude slot, whatever was written
-const inbox = notion.filter(n => !n.done && !POSTPONED.test(n.status || '') && (n.claude || (n.due && n.due <= week) || n.created >= recent))
+const inbox = notion.filter(n => !n.done && !POSTPONED.test(n.status || ''))
   .map(({ id, title, cat, pri, due, link, desc, slot }) => ({ id, title, cat, pri, per: '', due, link, desc, slot }))
   .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
 const sync = notion.map(({ id, title, done, due, link, desc, slot, edited }) => ({ id, title, done, due, link, desc, slot, edited }));
@@ -306,8 +332,10 @@ const files = {
 };
 const open = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType).length;
 if (createErr) console.log('::warning::Notion create: ' + createErr);
+// the slower checks below run once per round of the workflow, not every few minutes
+const DIAG = process.env.DIAG !== '0';
 // tasks she ticked off that came back open, from the gist's own history
-try {
+if (DIAG) try {
   const cr = await gh(`/gists/${GIST_ID}/commits?per_page=60`);
   const commits = cr.ok ? await cr.json() : [];
   const weekAgo = Date.now() - 8 * 24 * 3600e3;
@@ -327,16 +355,21 @@ try {
   for (const n of notion) { if (n.done) continue; const k = norm(n.title); if (seen.has(k)) dups.push(`${n.title.slice(0, 50)} | ${n.due || '-'} / ${seen.get(k).due || '-'}`); else seen.set(k, n); }
   console.log('::notice::DUPS ' + dups.length + '%0A' + dups.join('%0A'));
 } catch (e) { console.log('::notice::history check failed ' + e.message); }
-{ const probe = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && /كاروسيل|ريل|ستوري|فويس/.test(t.title || ''));
+if (DIAG) { const probe = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && /كاروسيل|ريل|ستوري|فويس/.test(t.title || ''));
   console.log('::notice::PROBE ' + probe.length + '%0A' + probe.map(t => `${t.id} | ${linkOf(t) ? 'N' : 'local'} | ${t.due || '-'} | link:${t.link ? 'Y' : '-'} | note:${(t.longNote || '').length} | ${String(t.title).slice(0, 55)}`).join('%0A')); }
 // what دفتري shows for today, to see why it is longer than Notion's
-{ const td = today;
+if (DIAG) { const td = today;
   const act = (daftari.tasks || []).filter(t => t && !t.done && !t.recurType && (!t.due || t.due <= td));
   const lines = act.map(t => { const n = byId.get(linkOf(t));
     return `${t.due || '-'} | ${n ? (n.done ? 'N:done' : 'N:' + (n.due || '-')) : (linkOf(t) ? 'N:?' : 'local')} | ${(t.createdAt || '')} | ${String(t.title).slice(0, 50)}`; });
   console.log('::notice::TODAY ' + act.length + '%0A' + lines.join('%0A'));
 }
-console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
+console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites} · علّمت أُرسلت: ${sentWrites}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
+// write only when Notion's side changed: each write is a new gist revision, and this
+// now runs every few minutes (generatedAt alone is not a change)
+const bodyOf = c => { try { const o = JSON.parse(c); if (o && typeof o === 'object') delete o.generatedAt; return JSON.stringify(o); } catch { return null; } };
+const same = name => { const f = gist.files && gist.files[name]; return !!(f && !f.truncated && f.content) && bodyOf(f.content) === bodyOf(files[name].content); };
+if (Object.keys(files).every(same)) { console.log('nothing changed in Notion since the last run'); process.exit(0); }
 const w = await gh(`/gists/${GIST_ID}`, { method: 'PATCH', body: JSON.stringify({ files }) });
 if (!w.ok) throw new Error('gist write ' + w.status + ' ' + await w.text());
 console.log(`notion: ${notion.length} task(s) listed · ${inbox.length} in the inbox · ${wrote} written back from دفتري · ${created} copied from دفتري`);
