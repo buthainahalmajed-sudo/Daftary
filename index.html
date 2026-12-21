@@ -1771,7 +1771,7 @@ function getLog(dateStr){
 /* stamped on every release so she can read, on the device itself, which version
    she is actually running — several rounds today were spent on "is this the new
    code or a cached copy?" with no way to tell from the screen */
-const APP_BUILD = '2026-12-16 · 127';
+const APP_BUILD = '2026-12-21 · 128';
 const CLOUD_FILENAME = 'daftari-data.json';
 let cloud = {token:'', gistId:'', linked:false};
 let cloudStatus = 'idle'; /* idle | syncing | synced | error */
@@ -2129,6 +2129,17 @@ async function cloudPull(opts){
     const res = await fetch('https://api.github.com/gists/'+cloud.gistId, { headers: ghHeaders() });
     if(!res.ok) throw await ghError('فشل الاتصال بالسحاب', res);
     const data = await res.json();
+    /* GitHub cuts a gist's files short once the whole reply is big (the data file
+       alone is over half a megabyte), so Notion's two files came back cut and
+       unreadable: dates, steps and new tasks from Notion never landed. Read the
+       full copy of each before using it. */
+    for(const name of ['notion-sync.json', 'notion-inbox.json']){
+      const nf = data.files && data.files[name];
+      if(nf && nf.truncated && nf.raw_url){
+        try{ const rr = await fetch(nf.raw_url); if(rr.ok){ nf.content = await rr.text(); nf.truncated = false; } }
+        catch(e){ console.error('notion file', name, e); }
+      }
+    }
     const file = data.files && data.files[CLOUD_FILENAME];
     if(!file) throw new Error('ما لقيت ملف البيانات داخل الـ Gist، تأكدي من اسم الملف.');
     /* GitHub cuts a large file's body short in this reply and hands over a raw_url
@@ -2287,6 +2298,7 @@ function applyNotionSync(data){
         /* the slot set in Notion («الخانة») is this task's slot too */
         const ns = slotFromText(n.slot||'');
         if(ns && t.actionType !== ns){ t.actionType = ns; changed++; }
+        if(n.story && JSON.stringify(t.story||null) !== JSON.stringify(n.story)){ t.story = n.story; changed++; }
       }
       if(!own){ t.notionId = n.id; changed++; }
     });
@@ -2324,7 +2336,8 @@ function offerNotionInbox(data){
       state.tasks.push({
         id:'notion-'+n.id, notionId:n.id, title:p.text, goalId:p.goalId||null, category:p.category||null,
         priority:p.priority||'متوسطة', period:p.period||null, due:p.due||null, link:p.link||null,
-        longNote:p.longNote||'', actionType:p.actionType||autoSlot(p.text, p.category), done:false, createdAt:todayStr()
+        longNote:p.longNote||'', actionType:p.actionType||autoSlot(p.text, p.category), done:false, createdAt:todayStr(),
+        ...(n.story? {story:n.story} : {})
       });
     });
     dedupeNotionTasks();
@@ -3356,6 +3369,28 @@ function urgentOpenToday(){
 /* publishing work (a social slot): shown apart from the rest of her day, and listed
    by kind on the السوشال page */
 function isSocialTask(t){ return !!t && !isClaudeTask(t) && String(t.actionType||'').startsWith(SLOT_SOCIAL); }
+/* Stories are hers to publish through the day, one after another, so they get a part
+   of the day of their own, apart from reels and carousels. A story from the social
+   table in Notion carries t.story {time, sticker, text, options, word} for its row. */
+const SLOT_STORY = SLOT_SOCIAL+': ستوري';
+function isStoryTask(t){ return isSocialTask(t) && (t.actionType===SLOT_STORY || !!t.story); }
+/* «10:00 ص» / «2:30 م» → minutes, for ordering the day's stories by the clock */
+function storyMinutes(t){
+  const m = /(\d{1,2})(?::(\d{2}))?\s*([صم])/.exec((t && t.story && t.story.time) || '');
+  if(!m) return 24*60;
+  let h = (+m[1]) % 12; if(m[3]==='م') h += 12;
+  return h*60 + (+m[2]||0);
+}
+function storyInfoHtml(t){
+  const st = t && t.story; if(!st) return '';
+  const bits = [];
+  if(st.time) bits.push('⏰ '+escapeHtml(st.time));
+  if(st.sticker && st.sticker!=='بدون ملصق') bits.push('🏷️ '+escapeHtml(st.sticker)+(st.text? ': «'+escapeHtml(st.text)+'»' : ''));
+  if(st.options) bits.push('↳ '+escapeHtml(st.options));
+  if(st.word) bits.push('💬 كلمة الخاص: '+escapeHtml(st.word));
+  const img = t.link? `<a href="${escapeHtml(t.link)}" target="_blank" rel="noopener" class="btn ghost sm" style="margin-top:4px;">🖼️ الصورة</a>` : '';
+  return `<div class="muted" style="font-size:var(--t1);margin:-4px 0 10px;padding-inline-start:36px;line-height:1.6;">${bits.join('<br>')}${img? '<br>'+img : ''}</div>`;
+}
 /* ordered by where they fall in the day (صباح ← ظهر ← مساء) so the three read as
    a route through the day rather than a ranking; anything with no time box sits
    last, and score only separates tasks sharing a box */
@@ -5365,15 +5400,18 @@ function renderScheduleCard(){
   /* what is Claude's to do lives on its own page («كلود ينفذ»), not on her day */
   const undated = pool.filter(t=> !focusIds.has(t.id) && isUndated(t) && !isClaudeTask(t) && !isSocialTask(t)).sort(byImportance);
   const rest = pool.filter(t=> !focusIds.has(t.id) && !isUndated(t) && !isClaudeTask(t) && !isSocialTask(t));
-  const social = pool.filter(t=> !focusIds.has(t.id) && !isUndated(t) && isSocialTask(t)).sort(byImportance);
+  const social = pool.filter(t=> !focusIds.has(t.id) && !isUndated(t) && isSocialTask(t) && !isStoryTask(t)).sort(byImportance);
+  /* the day's stories, by the clock, in their own part */
+  const stories = pool.filter(t=> !focusIds.has(t.id) && !isUndated(t) && isStoryTask(t))
+    .sort((a,b)=> (a.due||'').localeCompare(b.due||'') || storyMinutes(a)-storyMinutes(b));
   /* Claude's for this day, to glance at: never counted. Today includes what is overdue */
   const claudes = state.tasks.filter(t=> isClaudeTask(t) && t.due && (isToday
     ? (t.due <= dateStr && !taskDoneToday(t))
     : (t.due === dateStr && !taskDoneOnDate(t, dateStr))));
   const part = (key, label, list, note)=> !list.length? '' : `
-    <details class="day-rest" data-sec="${key}" ${openSections[key]?'open':''}>
+    <details class="day-rest" data-sec="${key}" ${(key==='partStory'? openSections[key]!==false : openSections[key])?'open':''}>
       <summary><span class="grow">${label} <span class="ptab-count">${list.length}</span></span><span class="chev">▾</span></summary>
-      <div class="details-body">${note? `<p class="muted" style="margin:0 0 8px;font-size:var(--t1);">${note}</p>`:''}${list.map(t=>taskRowHtml(t, {date:dateStr, assign:true})).join('')}</div>
+      <div class="details-body">${note? `<p class="muted" style="margin:0 0 8px;font-size:var(--t1);">${note}</p>`:''}${list.map(t=>taskRowHtml(t, {date:dateStr, assign:true}) + storyInfoHtml(t)).join('')}</div>
     </details>`;
   /* A task with no time box, or one pointing at a box she has since deleted, used
      to be left off this map entirely — while the counter above still counted it.
@@ -5494,7 +5532,8 @@ function renderScheduleCard(){
     <button class="btn ghost btn-block" style="margin-top:8px;" id="goAddTaskPeriod" data-add-period="${(!byDevice && !byAction && period!==ANYTIME)? period : ''}" data-add-device="${(byDevice && period!==ANYTIME)? period : ''}" data-add-action="${(byAction && period!==ANYTIME)? period.slice(4) : ''}">+ إضافة مهمة ${(!byDevice && !byAction && activeBox)? 'لـ'+escapeHtml(activeBox.label) : (byDevice && period!==ANYTIME? 'لـ'+escapeHtml(DEVICE_LABELS[period]||'') : (byAction && period!==ANYTIME? 'لـ'+escapeHtml(period.slice(4)) : ''))}</button>`}
       </div>
     </details>
-    ${part('partSocial', '📲 سوشيال ميديا', social, '')}
+    ${part('partStory', '📲 ستوري', stories, 'انشري كل ستوري بوقته وعلّميه ✓ هنا، وينكتب «انتشر» في جدول السوشيال.')}
+    ${part('partSocial', '🎬 سوشيال ميديا', social, '')}
     ${part('partClaude', '🤖 كلود', claudes, 'ينفذها كلود — ما عليك فيها شي.')}
     ${undated.length? `
     <details class="day-rest" data-sec="dayUndated" ${openSections.dayUndated?'open':''}>

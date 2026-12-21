@@ -14,7 +14,7 @@ on:
     branches: [main]
     paths: ['.github/scripts/notion-sync.mjs', '.github/workflows/notion-inbox.yml']
 concurrency: { group: notion-sync, cancel-in-progress: true }
-permissions: { contents: read, actions: write }
+permissions: { contents: write, actions: write }
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -39,6 +39,7 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
           GIST_ID: ${{ secrets.GIST_ID }}
+          REPO_TOKEN: ${{ github.token }}
       - name: start the next run
         if: ${{ !cancelled() }}
         run: gh workflow run notion-inbox.yml --ref main -R "$GITHUB_REPOSITORY"
