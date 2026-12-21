@@ -75,7 +75,7 @@ const since = new Date(Date.now() - 60 * 24 * 3600e3).toISOString();
 const nfetch = (url, init = {}, version = '2022-06-28') => fetch(url, { ...init, headers: {
   Authorization: `Bearer ${NOTION_TOKEN}`, 'Notion-Version': version, 'Content-Type': 'application/json' } });
 
-async function query(filter) {
+async function queryDb(dbId, dsId, filter) {
   const run = async (url, version) => {
     const out = []; let cursor;
     do {
@@ -85,10 +85,11 @@ async function query(filter) {
     } while (cursor);
     return out;
   };
-  try { return await run(`https://api.notion.com/v1/databases/${DB_ID}/query`, '2022-06-28'); }
+  try { return await run(`https://api.notion.com/v1/databases/${dbId}/query`, '2022-06-28'); }
   catch (e) { console.log('database query failed, trying data source:', e.message);
-    return await run(`https://api.notion.com/v1/data_sources/${DS_ID}/query`, '2025-09-03'); }
+    return await run(`https://api.notion.com/v1/data_sources/${dsId}/query`, '2025-09-03'); }
 }
+const query = filter => queryDb(DB_ID, DS_ID, filter);
 
 const txt = p => (p && (p.title || p.rich_text) || []).map(r => r.plain_text).join('').trim();
 function readPage(pg) {
@@ -149,6 +150,62 @@ const pages = await query({ or: [
 ] });
 const notion = pages.map(readPage).filter(Boolean);
 const byId = new Map(notion.map(n => [n.id, n]));
+
+// ---- stories: the social table «📅 جدول السوشيال ميديا» ----
+// Each story she publishes herself (ready, waiting on her, or not confirmed) becomes
+// its own task in دفتري on the story slot, with its time, sticker and picture, and
+// stands in the day's «📲 ستوري» part. Ticked off in دفتري → «✔️ انتشر» in the table.
+// Changed in the table (date, picture, sticker, posted) → changed in دفتري. The same
+// list goes to widget/stories.json in this repo for the iPhone widget.
+// The Notion integration must be connected to the page «Social Media Operations»;
+// until it is, this part is skipped with a warning and the rest runs as before.
+const SOCIAL_DB = '43c2c1980e0a81b1ba40fc4272ed49fe', SOCIAL_DS = '43c2c198-0e0a-81b4-ad40-000b276b3795';
+const STORY_SLOT = `${SLOT_SOCIAL}: ستوري`;
+const POSTED = '✔️ انتشر', ON_CLAUDE = '🤖 مجدول على كلود';
+const HERS = new Set(['✅ جاهز للنشر', '📸 ينتظر تصويرك أو صوتك', '❔ ما تأكدت']);
+const sel = p => (p && p.select && p.select.name) || '';
+const dayShift = d => new Date(riyadh.getTime() + d * 24 * 3600e3).toISOString().slice(0, 10);
+function storyPeriod(time) {
+  const m = /(\d{1,2})(?::(\d{2}))?\s*([صم])/.exec(time || ''); if (!m) return '';
+  let h = (+m[1]) % 12; if (m[3] === 'م') h += 12;
+  return h < 12 ? 'صباح' : h < 16 ? 'ظهر' : 'مساء';
+}
+function readStory(pg) {
+  const P = pg.properties || {};
+  const name = txt(P['المنشور']); if (!name) return null;
+  const status = sel(P['الحالة']);
+  const posted = status === POSTED || !!(P['نُشر'] && P['نُشر'].checkbox);
+  const time = txt(P['الوقت']), sticker = sel(P['الملصق']), text = txt(P['نص الملصق']),
+    options = txt(P['الخيارات']), word = txt(P['كلمة الخاص']), ask = txt(P['المطلوب منك']), note = txt(P['ملاحظة']);
+  const link = (P['التسليم'] && P['التسليم'].url) || '';
+  const due = P['التاريخ'] && P['التاريخ'].date && P['التاريخ'].date.start ? P['التاريخ'].date.start.slice(0, 10) : '';
+  const hasSticker = sticker && sticker !== 'بدون ملصق';
+  const desc = [
+    time && `⏰ الوقت: ${time}`,
+    link && `🖼️ الصورة: ${link}`,
+    `🏷️ الملصق: ${hasSticker ? sticker + (text ? ` — «${text}»` : '') : 'بدون ملصق'}`,
+    options && `الخيارات: ${options}`,
+    word && `💬 كلمة الخاص: ${word}`,
+    ask && `المطلوب منك: ${ask}`,
+    note && `ملاحظة: ${note}`,
+    'تخلص لما: تنشرينه وتعلّمينه ✓ هنا، وينكتب «انتشر» في جدول السوشيال.',
+  ].filter(Boolean).join('\n');
+  return { id: pg.id.replace(/-/g, ''), title: `📲 ستوري${time ? ' ' + time : ''}: «${name}»`, name, status, posted,
+    done: posted || status === ON_CLAUDE, hers: HERS.has(status), due, link, desc, slot: STORY_SLOT,
+    cat: 'عمل', pri: 'متوسطة', per: storyPeriod(time), ask,
+    story: { time, sticker: hasSticker ? sticker : '', text, options, word },
+    edited: Date.parse(pg.last_edited_time) || 0 };
+}
+let stories = [], STORIES_OK = false;
+try {
+  const sp = await queryDb(SOCIAL_DB, SOCIAL_DS, { and: [
+    { property: 'النوع', select: { equals: '📲 ستوري' } },
+    { property: 'التاريخ', date: { on_or_after: dayShift(-7) } } ] });
+  stories = sp.map(readStory).filter(Boolean); STORIES_OK = true;
+} catch (e) {
+  console.log('::warning::جدول السوشيال ما انقرأ (اربطي تكامل نوشن بصفحة Social Media Operations): ' + String(e.message).slice(0, 200));
+}
+const storyById = new Map(stories.map(s => [s.id, s]));
 
 // ---- gist ----
 const gh = (path, init = {}) => fetch('https://api.github.com' + path, { ...init, headers: {
@@ -225,6 +282,24 @@ for (const t of (daftari.tasks || [])) {
   wrote++;
 }
 
+// ---- دفتري → the social table (stories) ----
+let storyWrites = 0;
+for (const t of (daftari.tasks || [])) {
+  if (!t || t.recurType) continue;
+  const s = storyById.get(linkOf(t)); if (!s) continue;
+  const props = {};
+  if (t.done && !s.done) { props['الحالة'] = { select: { name: POSTED } }; props['نُشر'] = { checkbox: true }; }
+  else if (!t.done && !s.done && (t.updatedAt || 0) > s.edited && (t.notionSeen || 0) >= s.edited && t.due && t.due !== s.due)
+    props['التاريخ'] = { date: { start: t.due } };
+  if (!Object.keys(props).length) continue;
+  const r = await nfetch(`https://api.notion.com/v1/pages/${s.id}`, { method: 'PATCH', body: JSON.stringify({ properties: props }) });
+  if (!r.ok) { console.log('::warning::story write failed', s.id, r.status, (await r.text()).slice(0, 200)); continue; }
+  const j = await r.json();
+  if (props['الحالة']) { s.done = s.posted = true; s.status = POSTED; }
+  if (props['التاريخ']) s.due = t.due;
+  s.edited = Date.parse(j.last_edited_time) || Date.now(); storyWrites++;
+}
+
 // ---- open tasks that only دفتري has → Notion ----
 // Notion is the one list. A task added straight to دفتري (by hand, by an import
 // link, from the first-week batch) is copied into Notion once, so it can be seen,
@@ -239,6 +314,7 @@ for (const t of (daftari.tasks || [])) {
   if (!t || t.recurType || t.done || !t.title) continue;
   if (t.notionId || String(t.id || '').startsWith('notion-')) continue;
   const k = norm(t.title); if (!k || known.has(k)) continue;
+  if (stories.some(s => norm(s.title) === k)) continue;
   const props = {
     'المهمة': { title: rt(t.title) },
     'الحالة': { status: { name: OPEN } },
@@ -323,8 +399,11 @@ const POSTPONED = /مؤجل|ملغ|ألغي|الغي|أرشيف|ارشيف|مت�
 for (const n of notion) if (n.claude) n.slot = SLOT_CLAUDE;   // Claude's section is the Claude slot, whatever was written
 const inbox = notion.filter(n => !n.done && !POSTPONED.test(n.status || ''))
   .map(({ id, title, cat, pri, due, link, desc, slot }) => ({ id, title, cat, pri, per: '', due, link, desc, slot }))
+  .concat(stories.filter(s => s.hers && !s.done && s.due >= today)
+    .map(({ id, title, cat, pri, per, due, link, desc, slot, story }) => ({ id, title, cat, pri, per, due, link, desc, slot, story })))
   .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
-const sync = notion.map(({ id, title, done, due, link, desc, slot, edited }) => ({ id, title, done, due, link, desc, slot, edited }));
+const sync = notion.map(({ id, title, done, due, link, desc, slot, edited }) => ({ id, title, done, due, link, desc, slot, edited }))
+  .concat(stories.map(({ id, title, done, due, link, desc, slot, edited, story }) => ({ id, title, done, due, link, desc, slot, edited, story })));
 const files = {
   [SLOT_REC_FILE]: { content: JSON.stringify(slotRec) },
   [INBOX_FILE]: { content: JSON.stringify({ generatedAt: new Date().toISOString(), items: inbox }, null, 1) },
@@ -365,6 +444,30 @@ if (DIAG) { const td = today;
   console.log('::notice::TODAY ' + act.length + '%0A' + lines.join('%0A'));
 }
 console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites} · علّمت أُرسلت: ${sentWrites}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
+// ---- widget/stories.json: her stories for the coming week, for the iPhone widget ----
+if (STORIES_OK && process.env.REPO_TOKEN && process.env.GITHUB_REPOSITORY) try {
+  const items = stories.filter(s => (s.hers || s.posted) && s.due >= today && s.due <= dayShift(6))
+    .map(s => ({ id: s.id, name: s.name, date: s.due, time: s.story.time, sticker: s.story.sticker, text: s.story.text,
+      options: s.story.options, word: s.story.word, ask: s.ask, link: s.link, posted: s.posted,
+      notion: `https://www.notion.so/${s.id}` }))
+    .sort((a, b) => a.date.localeCompare(b.date) || storyPeriodSort(a.time) - storyPeriodSort(b.time));
+  const path = 'widget/stories.json', api = `https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/contents/${path}`;
+  const hdr = { Authorization: `Bearer ${process.env.REPO_TOKEN}`, Accept: 'application/vnd.github+json' };
+  const cur = await fetch(api + '?ref=main', { headers: hdr });
+  let sha = null, old = null;
+  if (cur.ok) { const j = await cur.json(); sha = j.sha; try { old = JSON.parse(Buffer.from(j.content, 'base64').toString('utf8')); } catch { old = null; } }
+  if (!old || JSON.stringify(old.items) !== JSON.stringify(items)) {
+    const body = JSON.stringify({ updatedAt: new Date().toISOString(), items }, null, 1);
+    const w = await fetch(api, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({
+      message: 'ستوريات الويدجت من جدول السوشيال', content: Buffer.from(body, 'utf8').toString('base64'), branch: 'main', ...(sha ? { sha } : {}) }) });
+    console.log(w.ok ? `::notice::widget/stories.json: ${items.length} ستوري` : '::warning::widget write ' + w.status + ' ' + (await w.text()).slice(0, 200));
+  }
+} catch (e) { console.log('::warning::widget file: ' + e.message); }
+function storyPeriodSort(time) {
+  const m = /(\d{1,2})(?::(\d{2}))?\s*([صم])/.exec(time || ''); if (!m) return 9999;
+  let h = (+m[1]) % 12; if (m[3] === 'م') h += 12; return h * 60 + (+m[2] || 0);
+}
+console.log(`::notice::ستوري: ${stories.length} بالجدول · ${stories.filter(s => s.hers && !s.done && s.due >= today).length} عليك · انكتب «انتشر»/تاريخ: ${storyWrites}`);
 // write only when Notion's side changed: each write is a new gist revision, and this
 // now runs every few minutes (generatedAt alone is not a change)
 const bodyOf = c => { try { const o = JSON.parse(c); if (o && typeof o === 'object') delete o.generatedAt; return JSON.stringify(o); } catch { return null; } };
