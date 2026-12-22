@@ -196,12 +196,24 @@ function readStory(pg) {
     story: { time, sticker: hasSticker ? sticker : '', text, options, word },
     edited: Date.parse(pg.last_edited_time) || 0 };
 }
-let stories = [], STORIES_OK = false;
+// reels and carousels of the same table, for their own widgets (not دفتري tasks)
+function readPost(pg) {
+  const P = pg.properties || {};
+  const name = txt(P['المنشور']); if (!name) return null;
+  const kind = sel(P['النوع']), status = sel(P['الحالة']);
+  const due = P['التاريخ'] && P['التاريخ'].date && P['التاريخ'].date.start ? P['التاريخ'].date.start.slice(0, 10) : '';
+  const posted = status === POSTED || !!(P['نُشر'] && P['نُشر'].checkbox);
+  return { id: pg.id.replace(/-/g, ''), kind, name, date: due, time: txt(P['الوقت']), status,
+    who: posted ? 'posted' : status === ON_CLAUDE ? 'claude' : status === '💡 فكرة' ? 'idea' : 'her',
+    ask: txt(P['المطلوب منك']), caption: txt(P['الكابشن']).slice(0, 700), word: txt(P['كلمة الخاص']),
+    link: (P['التسليم'] && P['التسليم'].url) || '', notion: `https://www.notion.so/${pg.id.replace(/-/g, '')}` };
+}
+let stories = [], posts = [], STORIES_OK = false;
 try {
-  const sp = await queryDb(SOCIAL_DB, SOCIAL_DS, { and: [
-    { property: 'النوع', select: { equals: '📲 ستوري' } },
-    { property: 'التاريخ', date: { on_or_after: dayShift(-7) } } ] });
-  stories = sp.map(readStory).filter(Boolean); STORIES_OK = true;
+  const sp = await queryDb(SOCIAL_DB, SOCIAL_DS, { property: 'التاريخ', date: { on_or_after: dayShift(-7) } });
+  stories = sp.filter(pg => sel((pg.properties || {})['النوع']) === '📲 ستوري').map(readStory).filter(Boolean);
+  posts = sp.filter(pg => sel((pg.properties || {})['النوع']) !== '📲 ستوري').map(readPost).filter(Boolean);
+  STORIES_OK = true;
 } catch (e) {
   console.log('::warning::جدول السوشيال ما انقرأ (اربطي تكامل نوشن بصفحة Social Media Operations): ' + String(e.message).slice(0, 200));
 }
@@ -444,52 +456,31 @@ if (DIAG) { const td = today;
   console.log('::notice::TODAY ' + act.length + '%0A' + lines.join('%0A'));
 }
 console.log(`::notice::دفتري: ${(daftari.tasks || []).length} مهمة (${open} مفتوحة) · Notion: ${notion.length} · رجعت لـNotion: ${wrote} · انضافت لـNotion: ${created} · خانات انكتبت: ${slotWrites} · علّمت أُرسلت: ${sentWrites}${HAS_SLOT ? '' : ' (الخانة معطّلة)'}`);
-// ---- widget/stories.json: her stories for the coming week, for the iPhone widget ----
+// ---- widget/*.json: the coming week's stories, reels and carousels, for the iPhone widgets ----
+async function writeWidgetFile(path, items, label) {
+  const api = `https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/contents/${path}`;
+  const hdr = { Authorization: `Bearer ${process.env.REPO_TOKEN}`, Accept: 'application/vnd.github+json' };
+  const cur = await fetch(api + '?ref=main', { headers: hdr });
+  let sha = null, old = null;
+  if (cur.ok) { const j = await cur.json(); sha = j.sha; try { old = JSON.parse(Buffer.from(j.content, 'base64').toString('utf8')); } catch { old = null; } }
+  if (old && JSON.stringify(old.items) === JSON.stringify(items)) return;
+  const body = JSON.stringify({ updatedAt: new Date().toISOString(), items }, null, 1);
+  const w = await fetch(api, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({
+    message: `${label} للويدجت من جدول السوشيال`, content: Buffer.from(body, 'utf8').toString('base64'), branch: 'main', ...(sha ? { sha } : {}) }) });
+  console.log(w.ok ? `::notice::${path}: ${items.length}` : `::warning::widget write ${path} ` + w.status + ' ' + (await w.text()).slice(0, 200));
+}
 if (STORIES_OK && process.env.REPO_TOKEN && process.env.GITHUB_REPOSITORY) try {
-  const items = stories.filter(s => (s.hers || s.posted) && s.due >= today && s.due <= dayShift(6))
+  const inWeek = d => d >= today && d <= dayShift(6), byClock = (a, b) => a.date.localeCompare(b.date) || storyPeriodSort(a.time) - storyPeriodSort(b.time);
+  const sItems = stories.filter(s => (s.hers || s.posted) && inWeek(s.due))
     .map(s => ({ id: s.id, name: s.name, date: s.due, time: s.story.time, sticker: s.story.sticker, text: s.story.text,
       options: s.story.options, word: s.story.word, ask: s.ask, link: s.link, posted: s.posted,
-      notion: `https://www.notion.so/${s.id}` }))
-    .sort((a, b) => a.date.localeCompare(b.date) || storyPeriodSort(a.time) - storyPeriodSort(b.time));
-  const path = 'widget/stories.json', api = `https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/contents/${path}`;
-  const hdr = { Authorization: `Bearer ${process.env.REPO_TOKEN}`, Accept: 'application/vnd.github+json' };
-  const cur = await fetch(api + '?ref=main', { headers: hdr });
-  let sha = null, old = null;
-  if (cur.ok) { const j = await cur.json(); sha = j.sha; try { old = JSON.parse(Buffer.from(j.content, 'base64').toString('utf8')); } catch { old = null; } }
-  if (!old || JSON.stringify(old.items) !== JSON.stringify(items)) {
-    const body = JSON.stringify({ updatedAt: new Date().toISOString(), items }, null, 1);
-    const w = await fetch(api, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({
-      message: 'ستوريات الويدجت من جدول السوشيال', content: Buffer.from(body, 'utf8').toString('base64'), branch: 'main', ...(sha ? { sha } : {}) }) });
-    console.log(w.ok ? `::notice::widget/stories.json: ${items.length} ستوري` : '::warning::widget write ' + w.status + ' ' + (await w.text()).slice(0, 200));
-  }
+      notion: `https://www.notion.so/${s.id}` })).sort(byClock);
+  await writeWidgetFile('widget/stories.json', sItems, 'ستوريات');
+  const pItems = kind => posts.filter(p => p.kind === kind && p.who !== 'idea' && inWeek(p.date))
+    .map(({ id, name, date, time, who, ask, caption, word, link, notion }) => ({ id, name, date, time, who, ask, caption, word, link, notion })).sort(byClock);
+  await writeWidgetFile('widget/reels.json', pItems('🎬 ريل'), 'ريلز');
+  await writeWidgetFile('widget/carousels.json', pItems('🎠 كاروسيل'), 'كاروسيلات');
 } catch (e) { console.log('::warning::widget file: ' + e.message); }
-// ---- widget/reels.json: reels for the coming week, for the iPhone widget «ريل اليوم» ----
-if (process.env.REPO_TOKEN && process.env.GITHUB_REPOSITORY) try {
-  const rp = await queryDb(SOCIAL_DB, SOCIAL_DS, { and: [
-    { property: 'النوع', select: { equals: '🎬 ريل' } },
-    { property: 'التاريخ', date: { on_or_after: today } } ] });
-  const items = rp.map(pg => {
-    const P = pg.properties || {}, name = txt(P['المنشور']); if (!name) return null;
-    const status = sel(P['الحالة']), date = P['التاريخ'] && P['التاريخ'].date && P['التاريخ'].date.start ? P['التاريخ'].date.start.slice(0, 10) : '';
-    const posted = status === POSTED || !!(P['نُشر'] && P['نُشر'].checkbox);
-    if (!date || date > dayShift(6) || (!posted && status !== ON_CLAUDE && !HERS.has(status))) return null;
-    return { id: pg.id.replace(/-/g, ''), name, date, time: txt(P['الوقت']),
-      who: posted ? 'posted' : status === ON_CLAUDE ? 'claude' : 'her',
-      ask: txt(P['المطلوب منك']), caption: txt(P['الكابشن']), word: txt(P['كلمة الخاص']),
-      link: (P['التسليم'] && P['التسليم'].url) || '', notion: `https://www.notion.so/${pg.id.replace(/-/g, '')}` };
-  }).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || storyPeriodSort(a.time) - storyPeriodSort(b.time));
-  const path = 'widget/reels.json', api = `https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/contents/${path}`;
-  const hdr = { Authorization: `Bearer ${process.env.REPO_TOKEN}`, Accept: 'application/vnd.github+json' };
-  const cur = await fetch(api + '?ref=main', { headers: hdr });
-  let sha = null, old = null;
-  if (cur.ok) { const j = await cur.json(); sha = j.sha; try { old = JSON.parse(Buffer.from(j.content, 'base64').toString('utf8')); } catch { old = null; } }
-  if (!old || JSON.stringify(old.items) !== JSON.stringify(items)) {
-    const body = JSON.stringify({ updatedAt: new Date().toISOString(), items }, null, 1);
-    const w = await fetch(api, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({
-      message: 'ريلز الويدجت من جدول السوشيال', content: Buffer.from(body, 'utf8').toString('base64'), branch: 'main', ...(sha ? { sha } : {}) }) });
-    console.log(w.ok ? `::notice::widget/reels.json: ${items.length} ريل` : '::warning::reels write ' + w.status + ' ' + (await w.text()).slice(0, 200));
-  }
-} catch (e) { console.log('::warning::reels file: ' + e.message); }
 function storyPeriodSort(time) {
   const m = /(\d{1,2})(?::(\d{2}))?\s*([صم])/.exec(time || ''); if (!m) return 9999;
   let h = (+m[1]) % 12; if (m[3] === 'م') h += 12; return h * 60 + (+m[2] || 0);
